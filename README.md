@@ -32,30 +32,33 @@ Stand roughly two meters from the camera with your shoulders, hands, and hips vi
 
 ## Modes
 
-- **Training Fly** — medium difficulty. Accelerate down the runway, raise your hands to rotate, collect three waves of moving star lines, avoid balloon lines, then land on the far runway. Three combined missed-star/balloon strikes end the run.
-- **Time Trial** — clear all 14 rings and set a personal best.
-- **Coin Rush** — collect as many coins as possible in 60 seconds.
-- **Free Roam** — no timer and no score.
-- **War Field** — hard-mode combat course, coming soon.
+There are two flight sessions, each split into three rounds. After every round, review your stats and choose **Next Round** when ready.
 
-Training Fly uses automatic throttle. On keyboard, hold `W` or `↑` at rotate speed; lower your input to follow the landing glide. Webcam players raise both hands to take off and climb.
+- **Training** — take off from Falcon Airfield, collect moving star lines, avoid balloons, and land on the far runway. Three missed stars end the flight. Three balloon hits also end the flight, independently of the star counter.
+- **Advanced** — fly a precision ring course through the city or countryside. Three ring hits or misses end the flight. Ring-edge contact counts as a hit; flying wide counts as a miss. City buildings are solid obstacles.
+
+Training uses automatic throttle. On keyboard, hold `W` or `↑` at rotate speed; lower your input to follow the landing glide. Webcam players raise both hands to take off and climb. Advanced starts airborne with manual bank, climb, and dive control.
 
 ## Maps
 
-- **Skyline Sprint** — fly between city towers.
-- **Sunken Canyon** — follow a winding canyon route.
-- **Windswept Fields** — open rolling countryside.
-- **Driftwood Bay** — islands, coastline, and water.
-- **Training Grounds** — runway, hangars, control tower, trees, star lines, balloons, and a landing strip.
+- **Skyline Sprint** — thread rings between detailed city buildings. Available in Advanced.
+- **Sunken Canyon** — follow a winding canyon ring route. Available in Advanced.
+- **Windswept Fields** — open rolling countryside with modeled houses and barns. Available in Advanced.
+- **Driftwood Bay** — islands, coastline, water, and scattered buildings. Available in Advanced.
+- **Training Grounds** — modeled runway markings, airport tower, hangars, houses, star lines, balloons, and a landing strip. Available in Training.
 
 ## Performance
 
-The renderer automatically uses a lighter profile on low-core or low-memory devices: reduced pixel ratio, no antialiasing or dynamic shadows, simpler terrain, and fewer trees/clouds. Training scenery uses low-poly procedural geometry and instanced stars/runway markings to keep draw calls and memory modest.
+The renderer automatically uses a lighter profile on low-core or low-memory devices: reduced pixel ratio, no antialiasing or dynamic shadows, simpler terrain, fewer trees/clouds, and fewer city buildings. Scenery models are loaded only for the relevant route and reused as prototypes. Training uses instanced stars and runway lights to keep draw calls modest.
 
 ## Privacy and assets
 
 - Pose tracking runs locally in the browser. Video is never uploaded.
 - MediaPipe Pose and its WASM/model assets are self-hosted in `public/mediapipe/pose/`.
 - Aircraft model: **“Aircraft WW2 Spitfire” by mudroljub**, licensed under **CC BY 4.0**. Source: <https://sketchfab.com/3d-models/aircraft-ww2-spitfire-5bb0744e512f4c32bf140ae8d2a10ede>
-- Terrain, scenery, interface, and map artwork are generated in code.
-- Training Fly sky panorama is AI-generated and stored at `public/textures/training-sky.jpg`.
+- Airport/runway model: **“Airport” by nermin**, licensed under **CC BY 4.0**. Source: <https://sketchfab.com/3d-models/airport-734cef12f0a045df93fc8aa41401a123>
+- Airport tower/hangar pack: **“Airport Outside Building Pack” by assetfactory**, licensed under the **Sketchfab Standard License**. Source: <https://sketchfab.com/3d-models/airport-outside-building-pack-31d5becbe2664f8a89dbf287e02ae214>
+- City buildings: **“Buildings from Trainz Simulator 2012” by Mason**, licensed under **CC BY-NC 4.0**. Source: <https://sketchfab.com/3d-models/buildings-from-trainz-simulator-2012-df64ca205b774a019110bca76b2e75c7>
+- Countryside buildings: **“Lowpoly Buildings and Structures Collection” by badd**, licensed under the **Sketchfab Standard License**. Source: <https://sketchfab.com/3d-models/lowpoly-buildings-and-structures-collection-fc1d689240af4d8d90bf0ed10307f454>
+- Terrain, interface, and map artwork are generated in code.
+- Training sky panorama is AI-generated and stored at `public/textures/training-sky.jpg`.

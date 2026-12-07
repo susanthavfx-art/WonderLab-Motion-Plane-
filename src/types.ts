@@ -1,7 +1,7 @@
 export type MapId = 'skyline' | 'canyon' | 'fields' | 'bay' | 'airfield'
-export type ModeId = 'time' | 'coins' | 'free' | 'training' | 'warfield'
+export type ModeId = 'training' | 'advanced'
 export type TrainingPhase = 'takeoff' | 'flight' | 'landing' | 'complete'
-export type Phase = 'menu' | 'countdown' | 'playing' | 'paused' | 'finished'
+export type Phase = 'menu' | 'countdown' | 'playing' | 'paused' | 'round' | 'finished'
 export type CameraStatus = 'off' | 'loading' | 'on' | 'error'
 export type InputMethod = 'webcam' | 'keyboard'
 
@@ -67,6 +67,7 @@ export interface GameStats {
   starsTotal: number
   hits: number
   missedStars: number
+  missedRings: number
   maxStrikes: number
   throttle: number
 }
@@ -93,5 +94,6 @@ export interface FinishStats {
   starsTotal: number
   hits: number
   missedStars: number
+  missedRings: number
   reason?: string
 }

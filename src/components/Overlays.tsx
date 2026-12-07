@@ -2,8 +2,6 @@ import {
   ArrowRight,
   Camera,
   Check,
-  Coins,
-  Gauge,
   Hand,
   Home,
   Keyboard,
@@ -24,16 +22,16 @@ import {
   X,
 } from 'lucide-react'
 import { formatTime, getMap, getMode } from '../data'
-import type { FinishStats, GameStats } from '../types'
+import type { FinishStats, GameStats, ModeId } from '../types'
 import { Modal, PoseDiagram, type PoseDiagramKind } from './UI'
 
 export function Countdown({ value, training = false }: { value: number | string; training?: boolean }) {
   return (
     <div className="countdown">
       <div className="countdown__ring" />
-      <span className="countdown__label">{training ? 'RUNWAY CLEAR · AUTO THROTTLE' : 'CLEAR FOR TAKEOFF'}</span>
+      <span className="countdown__label">{training ? 'RUNWAY CLEAR · AUTO THROTTLE' : 'PRECISION COURSE · 3 ROUNDS'}</span>
       <strong key={value} className={value === 'GO' ? 'countdown__go' : ''}>{value}</strong>
-      <p>{training ? 'RAISE YOUR HANDS AT ROTATE SPEED' : 'WINGS LEVEL · EYES ON THE HORIZON'}</p>
+      <p>{training ? 'RAISE YOUR HANDS AT ROTATE SPEED' : 'THREAD THE RINGS · AVOID THE BUILDINGS'}</p>
     </div>
   )
 }
@@ -49,6 +47,7 @@ interface PauseOverlayProps {
 }
 
 export function PauseOverlay({ stats, mapId, modeId, onResume, onRestart, onSettings, onQuit }: PauseOverlayProps) {
+  const training = modeId === 'training'
   return (
     <div className="overlay">
       <section className="pause-card">
@@ -59,9 +58,9 @@ export function PauseOverlay({ stats, mapId, modeId, onResume, onRestart, onSett
         <h2>HOLD YOUR LINE.</h2>
         <p>{getMap(mapId).name} <span>·</span> {getMode(modeId).name}</p>
         <div className="pause-card__stats">
-          <div>{modeId === 'free' ? <Wind size={16} /> : <Timer size={16} />}<span>{modeId === 'free' ? 'STATUS' : 'FLIGHT TIME'}</span><strong>{modeId === 'free' ? 'FREE' : formatTime(stats.elapsed, true)}</strong></div>
-          <div>{modeId === 'training' ? <Target size={16} /> : <Target size={16} />}<span>{modeId === 'training' ? 'WAVE' : 'RINGS'}</span><strong>{modeId === 'training' ? <>{stats.wave}<small>/3</small></> : <>{stats.rings}<small>/{stats.ringsTotal}</small></>}</strong></div>
-          <div>{modeId === 'training' ? <Star size={16} /> : <Coins size={16} />}<span>{modeId === 'training' ? 'STARS' : 'COINS'}</span><strong>{modeId === 'training' ? stats.stars : stats.coins}</strong></div>
+          <div><Timer size={16} /><span>FLIGHT TIME</span><strong>{formatTime(stats.elapsed, true)}</strong></div>
+          <div><Target size={16} /><span>ROUND</span><strong>{stats.wave}<small>/3</small></strong></div>
+          <div>{training ? <Star size={16} /> : <Target size={16} />}<span>{training ? 'STARS' : 'RINGS'}</span><strong>{training ? stats.stars : stats.rings}<small>{training ? `/${stats.starsTotal}` : `/${stats.ringsTotal}`}</small></strong></div>
         </div>
         <button className="button button--primary button--full" onClick={onResume}><Play size={17} fill="currentColor" /> RESUME FLIGHT <ArrowRight size={17} /></button>
         <div className="pause-card__actions">
@@ -70,6 +69,39 @@ export function PauseOverlay({ stats, mapId, modeId, onResume, onRestart, onSett
           <button onClick={onQuit}><Home size={15} /> HANGAR</button>
         </div>
         <div className="pause-card__hint"><Hand size={14} /> SPREAD YOUR ARMS TO RESUME</div>
+      </section>
+    </div>
+  )
+}
+
+interface RoundCompleteOverlayProps {
+  stats: GameStats
+  modeId: ModeId
+  onNext: () => void
+  onQuit: () => void
+}
+
+export function RoundCompleteOverlay({ stats, modeId, onNext, onQuit }: RoundCompleteOverlayProps) {
+  const training = modeId === 'training'
+  const mistakes = training ? stats.missedStars + stats.hits : stats.missedRings + stats.hits
+  return (
+    <div className="overlay overlay--results">
+      <section className="results-card round-card">
+        <div className="results-card__glow" />
+        <span className="overlay-kicker"><Check size={14} /> ROUND {stats.wave} CLEAR</span>
+        <h2>NICE<br />FLYING.</h2>
+        <p>Round {stats.wave} of 3 complete <span>·</span> {getMode(modeId).name}</p>
+        <div className="results-card__score">
+          <span>{training ? 'STARS THIS SESSION' : 'RINGS CLEARED'}</span>
+          <strong>{training ? `${stats.stars}/${stats.starsTotal}` : `${stats.rings}/${stats.ringsTotal}`}</strong>
+        </div>
+        <div className="results-card__grid results-card__grid--round">
+          <div><Timer size={17} /><span>TIME</span><strong>{formatTime(stats.elapsed, true)}</strong></div>
+          <div><Target size={17} /><span>ROUND</span><strong>{stats.wave}<small>/3</small></strong></div>
+          <div><ShieldAlert size={17} /><span>MISTAKES</span><strong>{mistakes}</strong></div>
+        </div>
+        <button className="button button--primary button--full" onClick={onNext}><Play size={17} fill="currentColor" /> NEXT ROUND <ArrowRight size={17} /></button>
+        <button className="button button--ghost button--full" onClick={onQuit}><Home size={16} /> BACK TO HANGAR</button>
       </section>
     </div>
   )
@@ -85,39 +117,29 @@ interface ResultsOverlayProps {
 export function ResultsOverlay({ stats, isBest, onAgain, onHangar }: ResultsOverlayProps) {
   const mode = getMode(stats.mode)
   const map = getMap(stats.map)
+  const training = stats.mode === 'training'
   return (
     <div className="overlay overlay--results">
       <section className="results-card">
         <div className="results-card__glow" />
-        <span className="overlay-kicker"><Trophy size={14} /> {stats.mode === 'training' ? (stats.outcome === 'complete' ? 'TRAINING COMPLETE' : 'TRAINING ENDED') : stats.mode === 'coins' ? "TIME'S UP" : 'COURSE COMPLETE'}</span>
-        <h2>{stats.mode === 'training'
+        <span className="overlay-kicker"><Trophy size={14} /> {training ? (stats.outcome === 'complete' ? 'TRAINING COMPLETE' : 'TRAINING ENDED') : stats.outcome === 'complete' ? 'ADVANCED COMPLETE' : 'ADVANCED ENDED'}</span>
+        <h2>{training
           ? stats.outcome === 'complete' ? 'PERFECT LANDING.' : 'KEEP YOUR WINGS LEVEL.'
-          : stats.mode === 'time'
-            ? isBest ? 'A NEW PERSONAL BEST.' : 'BEAUTIFULLY FLOWN.'
-            : stats.mode === 'coins' ? 'THE SKY WAS GENEROUS.' : 'FLIGHT LOGGED.'}</h2>
+          : stats.outcome === 'complete' ? 'CITY MASTERED.' : 'LINE LOST.'}</h2>
         <p>{map.name} <span>·</span> {mode.name}</p>
-        {stats.mode === 'training' && stats.reason && <p className="results-card__reason">{stats.reason}</p>}
+        {stats.reason && <p className="results-card__reason">{stats.reason}</p>}
         {isBest && <div className="new-best"><Sparkles size={13} /> NEW PERSONAL BEST</div>}
         <div className="results-card__score">
-          <span>{stats.mode === 'training' ? 'STARS COLLECTED' : stats.mode === 'free' ? 'FLIGHT TIME' : 'FINAL SCORE'}</span>
-          <strong>{stats.mode === 'training' ? `${stats.stars}/${stats.starsTotal}` : stats.mode === 'free' ? formatTime(stats.elapsed, true) : stats.score.toLocaleString()}</strong>
+          <span>{training ? 'STARS COLLECTED' : 'RINGS CLEARED'}</span>
+          <strong>{training ? `${stats.stars}/${stats.starsTotal}` : `${stats.rings}/${stats.ringsTotal}`}</strong>
         </div>
-        {stats.mode === 'training' ? (
-          <div className="results-card__grid results-card__grid--training">
-            <div><Timer size={17} /><span>TIME</span><strong>{formatTime(stats.elapsed, true)}</strong></div>
-            <div><Star size={17} /><span>STARS</span><strong>{stats.stars}</strong></div>
-            <div><Target size={17} /><span>WAVE</span><strong>{stats.waves}<small>/3</small></strong></div>
-            <div><ShieldAlert size={17} /><span>BALLOON HITS</span><strong>{stats.hits}</strong></div>
-            <div><Star size={17} /><span>MISSED STARS</span><strong>{stats.missedStars}</strong></div>
-          </div>
-        ) : (
-          <div className="results-card__grid">
-            <div><Timer size={17} /><span>TIME</span><strong>{formatTime(stats.elapsed, true)}</strong></div>
-            <div><Coins size={17} /><span>COINS</span><strong>{stats.coins}</strong></div>
-            <div><Target size={17} /><span>RINGS</span><strong>{stats.rings}<small>/{stats.ringsTotal}</small></strong></div>
-            <div><Gauge size={17} /><span>ACCURACY</span><strong>{Math.round(stats.accuracy * 100)}<small>%</small></strong></div>
-          </div>
-        )}
+        <div className="results-card__grid results-card__grid--training">
+          <div><Timer size={17} /><span>TIME</span><strong>{formatTime(stats.elapsed, true)}</strong></div>
+          <div>{training ? <Star size={17} /> : <Target size={17} />}<span>{training ? 'STARS' : 'RINGS'}</span><strong>{training ? stats.stars : stats.rings}</strong></div>
+          <div><Target size={17} /><span>ROUND</span><strong>{stats.waves}<small>/3</small></strong></div>
+          <div><Star size={17} /><span>{training ? 'STAR MISSES' : 'RING MISSES'}</span><strong>{training ? stats.missedStars : stats.missedRings}</strong></div>
+          <div><ShieldAlert size={17} /><span>{training ? 'BALLOON HITS' : 'RING HITS'}</span><strong>{stats.hits}</strong></div>
+        </div>
         <button className="button button--primary button--full" onClick={onAgain}><RotateCcw size={17} /> FLY AGAIN <ArrowRight size={17} /></button>
         <button className="button button--ghost button--full" onClick={onHangar}><Home size={16} /> BACK TO HANGAR</button>
       </section>
@@ -154,8 +176,8 @@ export function HowToPlay({ onClose, onStart }: { onClose: () => void; onStart: 
       <div className="how-notes">
         <div><Hand size={17} /><p><strong>Hand-controlled menus</strong><span>Hover a hand over a button and hold to select.</span></p></div>
         <div><Keyboard size={17} /><p><strong>Keyboard fallback</strong><span>WASD or arrow keys to fly. Esc to pause.</span></p></div>
-        <div><Target size={17} /><p><strong>Training Fly</strong><span>Auto throttle. Raise hands to rotate, collect 3 star waves, avoid balloons, then land.</span></p></div>
-        <div><ShieldCheck size={17} /><p><strong>Private by design</strong><span>Your video never leaves this device.</span></p></div>
+        <div><Star size={17} /><p><strong>Training</strong><span>3 missed stars or 3 balloon hits end the flight. Continue round by round, then land.</span></p></div>
+        <div><Target size={17} /><p><strong>Advanced</strong><span>3 ring hits or misses end the flight. Thread the rings and avoid city buildings.</span></p></div>
       </div>
       <button className="button button--primary button--full" onClick={onStart}><Play size={17} fill="currentColor" /> GOT IT. LET'S FLY. <ArrowRight size={17} /></button>
     </Modal>
@@ -196,7 +218,7 @@ export function SettingsModal({ sensitivity, onSensitivity, soundEnabled, onTogg
       </div>
       <div className="settings-tip"><Camera size={16} /><p>For the cleanest tracking, face the camera in an evenly lit space and keep your hands in frame.</p></div>
       <button className="button button--primary button--full" onClick={onClose}><Check size={17} /> SAVE & CLOSE</button>
-      <p className="credits">Aircraft: “WW2 Spitfire” by mudroljub · CC BY 4.0<br />Pose tracking: MediaPipe · Runs locally in your browser</p>
+      <p className="credits">Aircraft: “WW2 Spitfire” by mudroljub · CC BY 4.0<br />Scenery models: nermin, assetfactory, Trainz, badd · See README for licenses<br />Pose tracking: MediaPipe · Runs locally in your browser</p>
     </Modal>
   )
 }
@@ -204,7 +226,7 @@ export function SettingsModal({ sensitivity, onSensitivity, soundEnabled, onTogg
 export function EventToast({ text, detail, tone }: { text: string; detail?: string; tone: string }) {
   return (
     <div className={`event-toast event-toast--${tone}`} key={text}>
-      <span className="event-toast__icon">{tone === 'coin' ? <Coins size={18} /> : tone === 'bad' ? <X size={18} /> : <Check size={18} />}</span>
+      <span className="event-toast__icon">{tone === 'coin' ? <Star size={18} /> : tone === 'bad' ? <X size={18} /> : <Check size={18} />}</span>
       <div><strong>{text}</strong>{detail && <span>{detail}</span>}</div>
     </div>
   )
