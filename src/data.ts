@@ -65,6 +65,22 @@ export const MAPS: MapConfig[] = [
     water: '#199eb5',
     sun: '#fff0c2',
   },
+  {
+    id: 'airfield',
+    name: 'Training Grounds',
+    region: 'Falcon airfield',
+    tagline: 'Master the runway and the sky.',
+    description: 'Take off, collect star lines, clear balloon obstacles, then land.',
+    difficulty: 'Medium',
+    accent: '#ffd166',
+    skyTop: '#3e93d2',
+    skyBottom: '#d9f1f4',
+    fog: '#c5e2df',
+    groundLow: '#6f9b4f',
+    groundHigh: '#a8c46a',
+    water: '#4c9ca5',
+    sun: '#fff0c2',
+  },
 ]
 
 export const MODES: ModeConfig[] = [
@@ -89,10 +105,29 @@ export const MODES: ModeConfig[] = [
     description: 'No timer. No score. Fly wherever the wind takes you.',
     duration: null,
   },
+  {
+    id: 'training',
+    name: 'Training Fly',
+    eyebrow: 'Medium · 3 waves',
+    description: 'Take off, collect moving stars, avoid balloons, and land safely.',
+    duration: null,
+  },
+  {
+    id: 'warfield',
+    name: 'War Field',
+    eyebrow: 'Hard · coming soon',
+    description: 'A combat flight course is being prepared.',
+    duration: null,
+  },
 ]
 
 export const RING_COUNT = 14
 export const RING_SPACING = 105
+export const TRAINING_WAVES = 3
+export const STARS_PER_WAVE = 12
+export const BALLOONS_PER_WAVE = 5
+export const TAKEOFF_SPEED = 34
+export const LANDING_RUNWAY_Z = -3500
 
 export function getMap(id: MapId): MapConfig {
   return MAPS.find((map) => map.id === id) ?? MAPS[2]
@@ -108,11 +143,12 @@ export function smoothstep(edge0: number, edge1: number, value: number) {
 }
 
 export function courseX(map: MapId, index: number) {
-  const seed = { skyline: 0.2, canyon: 0.65, fields: 0.85, bay: 0.45 }[map]
+  const seed = { skyline: 0.2, canyon: 0.65, fields: 0.85, bay: 0.45, airfield: 0 }[map]
   return Math.sin(index * 0.62 + seed) * (map === 'canyon' ? 82 : 66) + Math.sin(index * 0.21) * 20
 }
 
 export function terrainHeight(map: MapId, x: number, z: number) {
+  if (map === 'airfield') return 0
   if (map === 'canyon') {
     const center = Math.sin(z * 0.0035) * 55
     const wall = smoothstep(58, 215, Math.abs(x - center))

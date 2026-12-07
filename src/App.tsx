@@ -29,6 +29,14 @@ const initialStats: GameStats = {
   warning: null,
   roll: 0,
   pitch: 0,
+  trainingPhase: 'takeoff',
+  wave: 1,
+  stars: 0,
+  starsTotal: 36,
+  hits: 0,
+  missedStars: 0,
+  maxStrikes: 3,
+  throttle: 0,
 }
 
 function loadBestTimes(): Partial<Record<MapId, number>> {
@@ -50,8 +58,8 @@ export default function App() {
   const menuHoldRef = useRef(0)
   const resumeHoldRef = useRef(0)
 
-  const [selectedMap, setSelectedMap] = useState<MapId>('fields')
-  const [selectedMode, setSelectedMode] = useState<ModeId>('time')
+  const [selectedMap, setSelectedMap] = useState<MapId>('airfield')
+  const [selectedMode, setSelectedMode] = useState<ModeId>('training')
   const [inputMethod, setInputMethod] = useState<InputMethod>('webcam')
   const [phase, setPhase] = useState<Phase>('menu')
   const [modal, setModal] = useState<'how' | 'settings' | null>(null)
@@ -130,7 +138,10 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (phase === 'menu') gameRef.current?.configure(selectedMap, selectedMode)
+    if (phase === 'menu') {
+      gameRef.current?.configure(selectedMap, selectedMode)
+      gameRef.current?.showMenu()
+    }
   }, [selectedMap, selectedMode, phase])
 
   useEffect(() => { gameRef.current?.setSensitivity(sensitivity) }, [sensitivity])
@@ -143,8 +154,15 @@ export default function App() {
     return () => window.clearTimeout(timeout)
   }, [gameEvent])
 
+  const handleModeSelect = useCallback((mode: ModeId) => {
+    if (mode === 'warfield') return
+    setSelectedMode(mode)
+    if (mode === 'training') setSelectedMap('airfield')
+  }, [])
+
   const startFlight = useCallback(() => {
     if (!sceneReady) return
+    if (selectedMode === 'warfield') return
     if (inputMethod === 'webcam' && cameraStatus !== 'on') {
       setModal(null)
       setGameEvent({
@@ -311,7 +329,7 @@ export default function App() {
           selectedMap={selectedMap}
           selectedMode={selectedMode}
           onMap={setSelectedMap}
-          onMode={setSelectedMode}
+          onMode={handleModeSelect}
           onStart={startFlight}
           onHow={() => setModal('how')}
           onSettings={() => setModal('settings')}
@@ -353,7 +371,7 @@ export default function App() {
         />
       )}
 
-      {phase === 'countdown' && <Countdown value={countdown} />}
+      {phase === 'countdown' && <Countdown value={countdown} training={selectedMode === 'training'} />}
       {phase === 'paused' && (
         <PauseOverlay
           stats={stats}
