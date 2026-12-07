@@ -1,5 +1,6 @@
-export type MapId = 'skyline' | 'canyon' | 'fields' | 'bay'
-export type ModeId = 'time' | 'coins' | 'free'
+export type MapId = 'skyline' | 'canyon' | 'fields' | 'bay' | 'airfield'
+export type ModeId = 'time' | 'coins' | 'free' | 'training' | 'warfield'
+export type TrainingPhase = 'takeoff' | 'flight' | 'landing' | 'complete'
 export type Phase = 'menu' | 'countdown' | 'playing' | 'paused' | 'finished'
 export type CameraStatus = 'off' | 'loading' | 'on' | 'error'
 export type InputMethod = 'webcam' | 'keyboard'
@@ -60,6 +61,14 @@ export interface GameStats {
   warning: string | null
   roll: number
   pitch: number
+  trainingPhase: TrainingPhase
+  wave: number
+  stars: number
+  starsTotal: number
+  hits: number
+  missedStars: number
+  maxStrikes: number
+  throttle: number
 }
 
 export interface GameEvent {
@@ -78,4 +87,11 @@ export interface FinishStats {
   rings: number
   ringsTotal: number
   accuracy: number
+  outcome: 'complete' | 'failed' | 'timeup'
+  waves: number
+  stars: number
+  starsTotal: number
+  hits: number
+  missedStars: number
+  reason?: string
 }

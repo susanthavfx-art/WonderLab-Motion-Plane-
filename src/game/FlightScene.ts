@@ -2,8 +2,13 @@ import * as THREE from 'three'
 import type { MutableRefObject } from 'react'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import {
+  BALLOONS_PER_WAVE,
+  LANDING_RUNWAY_Z,
   RING_COUNT,
   RING_SPACING,
+  STARS_PER_WAVE,
+  TAKEOFF_SPEED,
+  TRAINING_WAVES,
   courseX,
   courseY,
   getMap,
@@ -17,6 +22,7 @@ import type {
   MapConfig,
   MapId,
   ModeId,
+  TrainingPhase,
 } from '../types'
 
 interface SceneCallbacks {
@@ -43,6 +49,24 @@ interface CoinData {
   collected: boolean
   collectedAt: number
   phase: number
+}
+
+interface TrainingStar {
+  base: THREE.Vector3
+  position: THREE.Vector3
+  collected: boolean
+  phase: number
+  wave: number
+}
+
+interface TrainingBalloon {
+  group: THREE.Group
+  base: THREE.Vector3
+  position: THREE.Vector3
+  phase: number
+  wave: number
+  hit: boolean
+  envelopeMaterial: THREE.MeshStandardMaterial
 }
 
 interface BurstParticle {
@@ -173,9 +197,18 @@ export class FlightScene {
   private coins: CoinData[] = []
   private coinMesh: THREE.InstancedMesh | null = null
   private coinDummy = new THREE.Object3D()
+  private trainingGroup = new THREE.Group()
+  private trainingStars: TrainingStar[] = []
+  private trainingBalloons: TrainingBalloon[] = []
+  private starMesh: THREE.InstancedMesh | null = null
+  private starDummy = new THREE.Object3D()
+  private runwayGroup: THREE.Group | null = null
+  private landingRunwayGroup: THREE.Group | null = null
   private bursts: BurstParticle[] = []
   private water: THREE.Mesh | null = null
   private sky: THREE.Mesh | null = null
+  private skyTexture: THREE.Texture | null = null
+  private lowSpec = false
   private sunLight: THREE.DirectionalLight
   private hemiLight: THREE.HemisphereLight
 
@@ -188,6 +221,7 @@ export class FlightScene {
   private running = false
   private paused = false
   private finished = false
+  private menuFlight = true
   private disposed = false
   private pauseLatch = false
   private animationFrame = 0
@@ -198,6 +232,9 @@ export class FlightScene {
   private lastStatsAt = 0
   private eventId = 0
   private readySent = false
+  private qualityElapsed = 0
+  private qualityFrames = 0
+  private qualityAdjusted = false
 
   private position = new THREE.Vector3(0, 58, 40)
   private roll = 0
@@ -210,6 +247,13 @@ export class FlightScene {
   private combo = 0
   private warning: string | null = null
   private warningUntil = 0
+  private trainingPhase: TrainingPhase = 'takeoff'
+  private trainingWave = 1
+  private trainingMissedStars = 0
+  private trainingStarsCollected = 0
+  private trainingHits = 0
+  private trainingHitCooldown = 0
+  private throttle = 0
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -225,16 +269,18 @@ export class FlightScene {
     this.controlsRef = controlsRef
     this.callbacks = callbacks
 
+    const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8
+    this.lowSpec = (navigator.hardwareConcurrency ?? 8) <= 4 || memory <= 4
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
-      powerPreference: 'high-performance',
+      antialias: !this.lowSpec,
+      powerPreference: this.lowSpec ? 'low-power' : 'high-performance',
     })
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75))
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.lowSpec ? 1 : 1.5))
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.renderer.toneMappingExposure = 1.08
-    this.renderer.shadowMap.enabled = true
+    this.renderer.shadowMap.enabled = !this.lowSpec
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
 
     this.camera = new THREE.PerspectiveCamera(58, 1, 0.1, 3200)
@@ -245,7 +291,7 @@ export class FlightScene {
     this.sunLight = new THREE.DirectionalLight(0xfff0cf, 3.1)
     this.sunLight.position.set(-140, 230, 120)
     this.sunLight.castShadow = true
-    this.sunLight.shadow.mapSize.set(2048, 2048)
+    this.sunLight.shadow.mapSize.set(this.lowSpec ? 512 : 1024, this.lowSpec ? 512 : 1024)
     this.sunLight.shadow.camera.near = 1
     this.sunLight.shadow.camera.far = 650
     this.sunLight.shadow.camera.left = -170
@@ -258,8 +304,10 @@ export class FlightScene {
 
     this.scene.add(this.world)
     this.world.add(this.ringsGroup)
+    this.scene.add(this.trainingGroup)
     this.scene.add(this.plane)
     this.buildSky()
+    this.loadSkyTexture()
     this.buildPlane()
     this.loadAircraft()
     this.setMap(mapId)
@@ -273,7 +321,7 @@ export class FlightScene {
   }
 
   private buildSky() {
-    const geometry = new THREE.SphereGeometry(2600, 32, 18)
+    const geometry = new THREE.SphereGeometry(2600, this.lowSpec ? 20 : 32, this.lowSpec ? 12 : 18)
     const material = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -282,11 +330,15 @@ export class FlightScene {
         bottomColor: { value: new THREE.Color(this.mapConfig.skyBottom) },
         sunColor: { value: new THREE.Color(this.mapConfig.sun) },
         sunDirection: { value: new THREE.Vector3(-0.45, 0.42, -0.78).normalize() },
+        skyMap: { value: null },
+        useSkyMap: { value: 0 },
       },
       vertexShader: `
         varying vec3 vDirection;
+        varying vec2 vUv;
         void main() {
           vDirection = normalize(position);
+          vUv = uv;
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         }
       `,
@@ -295,7 +347,10 @@ export class FlightScene {
         uniform vec3 bottomColor;
         uniform vec3 sunColor;
         uniform vec3 sunDirection;
+        uniform sampler2D skyMap;
+        uniform float useSkyMap;
         varying vec3 vDirection;
+        varying vec2 vUv;
         void main() {
           float h = smoothstep(-0.08, 0.72, vDirection.y);
           vec3 color = mix(bottomColor, topColor, h);
@@ -304,6 +359,7 @@ export class FlightScene {
           color += sunColor * smoothstep(0.9992, 0.9998, sun) * 1.5;
           float horizon = exp(-abs(vDirection.y) * 14.0);
           color = mix(color, bottomColor, horizon * 0.18);
+          if (useSkyMap > 0.5) color = texture2D(skyMap, vUv).rgb;
           gl_FragColor = vec4(color, 1.0);
         }
       `,
@@ -311,6 +367,31 @@ export class FlightScene {
     this.sky = new THREE.Mesh(geometry, material)
     this.sky.renderOrder = -10
     this.scene.add(this.sky)
+  }
+
+  private loadSkyTexture() {
+    new THREE.TextureLoader().load(
+      `${import.meta.env.BASE_URL}textures/training-sky.jpg`,
+      (texture) => {
+        if (this.disposed) {
+          texture.dispose()
+          return
+        }
+        texture.colorSpace = THREE.SRGBColorSpace
+        texture.mapping = THREE.EquirectangularReflectionMapping
+        this.skyTexture = texture
+        this.applySkyTexture()
+      },
+      undefined,
+      () => undefined,
+    )
+  }
+
+  private applySkyTexture() {
+    if (!(this.sky instanceof THREE.Mesh)) return
+    const material = this.sky.material as THREE.ShaderMaterial
+    material.uniforms.skyMap.value = this.skyTexture
+    material.uniforms.useSkyMap.value = this.mapId === 'airfield' && this.skyTexture ? 1 : 0
   }
 
   private buildPlane() {
@@ -381,7 +462,10 @@ export class FlightScene {
     new GLTFLoader().load(
       `${import.meta.env.BASE_URL}models/aircraft_ww2_spitfire.glb`,
       (gltf) => {
-        if (this.disposed) return
+        if (this.disposed) {
+          disposeObject(gltf.scene)
+          return
+        }
         const model = gltf.scene
         const modelContainer = new THREE.Group()
         modelContainer.add(model)
@@ -447,6 +531,7 @@ export class FlightScene {
       },
       undefined,
       (error) => {
+        if (this.disposed) return
         console.warn('Aircraft model could not be loaded; using the built-in aircraft.', error)
         this.callbacks.onEvent({
           id: ++this.eventId,
@@ -468,6 +553,7 @@ export class FlightScene {
       material.uniforms.bottomColor.value.set(this.mapConfig.skyBottom)
       material.uniforms.sunColor.value.set(this.mapConfig.sun)
     }
+    this.applySkyTexture()
     this.hemiLight.color.set(this.mapConfig.skyBottom)
     this.hemiLight.groundColor.set(this.mapConfig.groundLow)
     this.sunLight.color.set(this.mapConfig.sun)
@@ -487,7 +573,7 @@ export class FlightScene {
     }
     if (mapId === 'bay') this.buildWater()
 
-    this.ringsGroup.children.forEach((child) => {
+    ;[...this.ringsGroup.children].forEach((child) => {
       this.ringsGroup.remove(child)
       disposeObject(child)
     })
@@ -498,6 +584,15 @@ export class FlightScene {
       this.coinMesh = null
     }
     this.coins = []
+    ;[...this.trainingGroup.children].forEach((child) => {
+      this.trainingGroup.remove(child)
+      disposeObject(child)
+    })
+    this.trainingStars = []
+    this.trainingBalloons = []
+    this.starMesh = null
+    this.runwayGroup = null
+    this.landingRunwayGroup = null
     this.buildCourse()
     this.updateTiles(true)
   }
@@ -521,6 +616,10 @@ export class FlightScene {
   }
 
   private buildCourse() {
+    if (this.mode === 'training' && this.mapId === 'airfield') {
+      this.buildTrainingCourse()
+      return
+    }
     for (let index = 0; index < RING_COUNT; index += 1) {
       const group = new THREE.Group()
       const red = new THREE.MeshStandardMaterial({
@@ -612,6 +711,234 @@ export class FlightScene {
     this.updateCoins(0)
   }
 
+  private buildTrainingCourse() {
+    this.runwayGroup = this.buildRunway(-40, 720, false)
+    this.landingRunwayGroup = this.buildRunway(LANDING_RUNWAY_Z, 700, true)
+    this.trainingGroup.add(this.runwayGroup, this.landingRunwayGroup)
+    this.buildAirfieldProps()
+    this.buildAirfieldProps(LANDING_RUNWAY_Z)
+
+    const starShape = new THREE.Shape()
+    for (let index = 0; index < 10; index += 1) {
+      const angle = Math.PI / 2 + (index * Math.PI) / 5
+      const radius = index % 2 === 0 ? 2.5 : 1.08
+      const x = Math.cos(angle) * radius
+      const y = Math.sin(angle) * radius
+      if (index === 0) starShape.moveTo(x, y)
+      else starShape.lineTo(x, y)
+    }
+    starShape.closePath()
+    const starGeometry = new THREE.ExtrudeGeometry(starShape, {
+      depth: 0.5,
+      bevelEnabled: true,
+      bevelSegments: 1,
+      steps: 1,
+      bevelSize: 0.12,
+      bevelThickness: 0.12,
+    })
+    starGeometry.center()
+    const starMaterial = new THREE.MeshStandardMaterial({
+      color: 0xffd166,
+      emissive: 0xd58a12,
+      emissiveIntensity: 0.72,
+      metalness: 0.55,
+      roughness: 0.24,
+    })
+    const starCount = TRAINING_WAVES * STARS_PER_WAVE
+    this.starMesh = new THREE.InstancedMesh(starGeometry, starMaterial, starCount)
+    this.starMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+    this.starMesh.castShadow = !this.lowSpec
+    this.starMesh.frustumCulled = false
+    this.trainingGroup.add(this.starMesh)
+
+    for (let wave = 0; wave < TRAINING_WAVES; wave += 1) {
+      const startZ = -430 - wave * 720
+      for (let index = 0; index < STARS_PER_WAVE; index += 1) {
+        const base = new THREE.Vector3(
+          Math.sin(index * 0.48) * 19,
+          53 + Math.sin(index * 0.62) * 7,
+          startZ - index * 43,
+        )
+        this.trainingStars.push({
+          base,
+          position: base.clone(),
+          collected: false,
+          phase: index * 0.57,
+          wave: wave + 1,
+        })
+      }
+      for (let index = 0; index < BALLOONS_PER_WAVE; index += 1) {
+        const base = new THREE.Vector3(
+          38 + index * 5,
+          24 + index * 2,
+          startZ - 105 - index * 92,
+        )
+        const balloon = this.createBalloon(base, index)
+        this.trainingBalloons.push(balloon)
+        this.trainingGroup.add(balloon.group)
+      }
+    }
+    this.updateTrainingObjects(0)
+  }
+
+  private buildRunway(centerZ: number, length: number, final: boolean) {
+    const group = new THREE.Group()
+    group.position.z = centerZ
+    const asphalt = new THREE.MeshStandardMaterial({ color: 0x3f4b4d, roughness: 0.92, metalness: 0.02 })
+    const paint = new THREE.MeshStandardMaterial({ color: 0xf4edd2, roughness: 0.8, emissive: 0x38352a, emissiveIntensity: 0.1 })
+    const runway = new THREE.Mesh(new THREE.BoxGeometry(54, 0.45, length), asphalt)
+    runway.position.y = 0.22
+    runway.receiveShadow = true
+    group.add(runway)
+
+    const dashCount = Math.floor(length / 34)
+    const dashes = new THREE.InstancedMesh(new THREE.BoxGeometry(1.2, 0.05, 13), paint, dashCount)
+    const dummy = new THREE.Object3D()
+    for (let index = 0; index < dashCount; index += 1) {
+      dummy.position.set(0, 0.48, -length / 2 + 20 + index * 34)
+      dummy.updateMatrix()
+      dashes.setMatrixAt(index, dummy.matrix)
+    }
+    group.add(dashes)
+
+    const thresholds = new THREE.InstancedMesh(new THREE.BoxGeometry(3.2, 0.06, 16), paint, 14)
+    let thresholdIndex = 0
+    for (const end of [-1, 1]) {
+      for (let stripe = -3; stripe <= 3; stripe += 1) {
+        dummy.position.set(stripe * 6.2, 0.5, end * (length / 2 - 24))
+        dummy.updateMatrix()
+        thresholds.setMatrixAt(thresholdIndex++, dummy.matrix)
+      }
+    }
+    group.add(thresholds)
+
+    const lightGeometry = new THREE.SphereGeometry(0.42, this.lowSpec ? 5 : 7, this.lowSpec ? 4 : 5)
+    const lightMaterial = new THREE.MeshBasicMaterial({ color: final ? 0x7ff0c1 : 0xffd166 })
+    const lights = new THREE.InstancedMesh(lightGeometry, lightMaterial, 36)
+    let lightIndex = 0
+    for (let index = 0; index < 18; index += 1) {
+      for (const side of [-1, 1]) {
+        dummy.position.set(side * 28.5, 0.75, -length / 2 + index * (length / 17))
+        dummy.updateMatrix()
+        lights.setMatrixAt(lightIndex++, dummy.matrix)
+      }
+    }
+    group.add(lights)
+    return group
+  }
+
+  private buildAirfieldProps(offsetZ = 0) {
+    const grass = new THREE.MeshStandardMaterial({ color: 0x789d52, roughness: 1 })
+    const wall = new THREE.MeshStandardMaterial({ color: 0xb7b7a1, roughness: 0.86 })
+    const roof = new THREE.MeshStandardMaterial({ color: 0x63777a, roughness: 0.62, metalness: 0.22 })
+    const dark = new THREE.MeshStandardMaterial({ color: 0x36484c, roughness: 0.66, metalness: 0.2 })
+
+    for (const [x, z, width, depth, height] of [
+      [88, 45, 44, 34, 15],
+      [145, 5, 30, 26, 11],
+      [-120, 95, 26, 22, 9],
+    ] as const) {
+      const hangar = new THREE.Group()
+      const body = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), wall)
+      body.position.y = height / 2
+      body.castShadow = true
+      body.receiveShadow = true
+      hangar.add(body)
+      const hangarRoof = new THREE.Mesh(new THREE.CylinderGeometry(width * 0.56, width * 0.56, depth, 12, 1, false, 0, Math.PI), roof)
+      hangarRoof.rotation.x = Math.PI / 2
+      hangarRoof.rotation.z = Math.PI / 2
+      hangarRoof.position.y = height
+      hangarRoof.scale.y = 0.55
+      hangarRoof.castShadow = true
+      hangar.add(hangarRoof)
+      const door = new THREE.Mesh(new THREE.BoxGeometry(width * 0.62, height * 0.72, 0.4), dark)
+      door.position.set(0, height * 0.36, depth / 2 + 0.25)
+      hangar.add(door)
+      hangar.position.set(x, 0, z + offsetZ)
+      this.trainingGroup.add(hangar)
+    }
+
+    const tower = new THREE.Group()
+    const towerBody = new THREE.Mesh(new THREE.BoxGeometry(9, 28, 9), wall)
+    towerBody.position.y = 14
+    towerBody.castShadow = true
+    tower.add(towerBody)
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(15, 7, 15), dark)
+    cab.position.y = 30
+    cab.castShadow = true
+    tower.add(cab)
+    const cabGlass = new THREE.Mesh(
+      new THREE.BoxGeometry(15.4, 3.2, 15.4),
+      new THREE.MeshStandardMaterial({ color: 0x8ed7df, roughness: 0.12, metalness: 0.35, transparent: true, opacity: 0.72 }),
+    )
+    cabGlass.position.y = 31
+    tower.add(cabGlass)
+    const towerRoof = new THREE.Mesh(new THREE.ConeGeometry(12, 5, 4), roof)
+    towerRoof.rotation.y = Math.PI / 4
+    towerRoof.position.y = 36
+    tower.add(towerRoof)
+    tower.position.set(-92, 0, -55 + offsetZ)
+    this.trainingGroup.add(tower)
+
+    const windsockPole = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.35, 13, 7), dark)
+    windsockPole.position.set(54, 6.5, -115 + offsetZ)
+    this.trainingGroup.add(windsockPole)
+    const windsock = new THREE.Mesh(
+      new THREE.ConeGeometry(1.5, 6, 9, 1, true),
+      new THREE.MeshStandardMaterial({ color: 0xff8148, side: THREE.DoubleSide, roughness: 0.8 }),
+    )
+    windsock.rotation.z = -Math.PI / 2
+    windsock.position.set(57, 12.5, -115 + offsetZ)
+    this.trainingGroup.add(windsock)
+
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(170, 0.12, 230), grass)
+    pad.position.set(80, 0.03, 40 + offsetZ)
+    pad.receiveShadow = true
+    this.trainingGroup.add(pad)
+  }
+
+  private createBalloon(base: THREE.Vector3, index: number): TrainingBalloon {
+    const group = new THREE.Group()
+    const colors = [0xf26b4f, 0xf4d35e, 0x5bc0be, 0xe78f5d, 0x8ecb7a]
+    const envelopeMaterial = new THREE.MeshStandardMaterial({
+      color: colors[index % colors.length],
+      roughness: 0.72,
+      metalness: 0.02,
+      flatShading: true,
+    })
+    const envelope = new THREE.Mesh(
+      new THREE.SphereGeometry(8.5, this.lowSpec ? 10 : 14, this.lowSpec ? 7 : 10),
+      envelopeMaterial,
+    )
+    envelope.scale.y = 1.22
+    envelope.castShadow = !this.lowSpec
+    group.add(envelope)
+    const basket = new THREE.Mesh(
+      new THREE.BoxGeometry(3.4, 2.3, 3.4),
+      new THREE.MeshStandardMaterial({ color: 0x8a5d36, roughness: 0.9 }),
+    )
+    basket.position.y = -12.5
+    basket.castShadow = !this.lowSpec
+    group.add(basket)
+    const ropeMaterial = new THREE.MeshStandardMaterial({ color: 0x5b4a38, roughness: 1 })
+    const ropePoints = this.lowSpec ? [[-1.3, -1.3], [1.3, 1.3]] : [[-1.3, -1.3], [-1.3, 1.3], [1.3, -1.3], [1.3, 1.3]]
+    for (const [x, z] of ropePoints) {
+      const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 5.2, 5), ropeMaterial)
+      rope.position.set(x, -9.6, z)
+      group.add(rope)
+    }
+    group.position.copy(base)
+    return {
+      group,
+      base,
+      position: base.clone(),
+      phase: index * 0.83,
+      wave: 1,
+      hit: false,
+      envelopeMaterial,
+    }
+  }
+
   private coursePoint(index: number) {
     const x = courseX(this.mapId, index)
     const z = -100 - index * RING_SPACING
@@ -649,7 +976,7 @@ export class FlightScene {
 
   private buildTile(tileX: number, tileZ: number) {
     const group = new THREE.Group()
-    const segments = 34
+    const segments = this.lowSpec ? 18 : this.mapId === 'airfield' ? 20 : 34
     const geometry = new THREE.PlaneGeometry(TILE_SIZE, TILE_SIZE, segments, segments)
     geometry.rotateX(-Math.PI / 2)
     const positions = geometry.attributes.position
@@ -700,6 +1027,7 @@ export class FlightScene {
     const worldOffsetX = tileX * TILE_SIZE
     const worldOffsetZ = tileZ * TILE_SIZE
     const nearCourse = (x: number, z: number, margin: number) => {
+      if (this.mapId === 'airfield') return Math.abs(x) < 48
       const index = Math.round((-z - 100) / RING_SPACING)
       return Math.abs(x - courseX(this.mapId, index)) < margin
     }
@@ -755,7 +1083,7 @@ export class FlightScene {
       return
     }
 
-    const treeCount = this.mapId === 'fields' ? 125 : this.mapId === 'canyon' ? 95 : 75
+    const treeCount = this.lowSpec ? 32 : this.mapId === 'fields' ? 125 : this.mapId === 'canyon' ? 95 : 75
     const treePositions: { x: number; y: number; z: number; scale: number; rotation: number }[] = []
     let attempts = 0
     while (treePositions.length < treeCount && attempts < treeCount * 10) {
@@ -853,7 +1181,7 @@ export class FlightScene {
   }
 
   private addClouds(group: THREE.Group, tileX: number, tileZ: number, random: () => number) {
-    const count = 11
+    const count = this.lowSpec ? 6 : 11
     const puffs = new THREE.InstancedMesh(
       new THREE.IcosahedronGeometry(1, 1),
       new THREE.MeshStandardMaterial({
@@ -933,15 +1261,32 @@ export class FlightScene {
     this.previousTime = now
     this.worldTime += dt
 
+    if (!this.qualityAdjusted && realDt < 0.25) {
+      this.qualityElapsed += realDt
+      this.qualityFrames += 1
+      if (this.qualityElapsed >= 4) {
+        const fps = this.qualityFrames / this.qualityElapsed
+        if (fps < 34) {
+          this.lowSpec = true
+          this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1))
+          this.renderer.shadowMap.enabled = false
+          this.updateTiles(true)
+          this.resize()
+        }
+        this.qualityAdjusted = true
+      }
+    }
+
     if (this.running && !this.paused) {
       this.updateFlight(dt, realDt)
-    } else if (!this.paused) {
+    } else if (!this.paused && this.menuFlight) {
       this.updateMenuFlight(dt)
     }
 
     this.updateCamera(dt)
     this.updateRings()
     this.updateCoins(this.worldTime)
+    this.updateTrainingObjects(this.worldTime)
     this.updateBursts(dt)
     this.updateTiles()
 
@@ -983,6 +1328,10 @@ export class FlightScene {
 
   private updateFlight(dt: number, realDt: number) {
     this.elapsed += realDt
+    if (this.mode === 'training') {
+      this.updateTrainingFlight(dt, realDt)
+      return
+    }
     const input = this.readInput()
     this.roll = damp(this.roll, input.roll * 0.82, 4.8, dt)
     this.pitch = damp(this.pitch, input.pitch * 0.43, 4.2, dt)
@@ -1027,6 +1376,224 @@ export class FlightScene {
     } else if (this.mode === 'time' && this.ringsPassed === RING_COUNT && this.position.z < -100 - (RING_COUNT - 1) * RING_SPACING - 8) {
       this.finish()
     }
+  }
+
+  private updateTrainingFlight(dt: number, realDt: number) {
+    const input = this.readInput()
+    this.roll = damp(this.roll, input.roll * 0.82, 4.8, dt)
+    this.pitch = damp(this.pitch, input.pitch * 0.43, 4.2, dt)
+    this.trainingHitCooldown = Math.max(0, this.trainingHitCooldown - realDt)
+    this.handlePauseGesture()
+
+    if (this.trainingPhase === 'takeoff') {
+      this.speed = damp(this.speed, 48, 0.58, dt)
+      this.throttle = clamp((this.speed - 7) / 41, 0, 1)
+      this.position.z -= this.speed * dt
+      this.position.x = damp(this.position.x, input.roll * 13, 2.2, dt)
+      this.position.y = 1.9
+      if (this.speed >= TAKEOFF_SPEED) {
+        if (input.pitch > 0.22) {
+          this.trainingPhase = 'flight'
+          this.position.y = 4.5
+          this.pitch = 0.2
+          this.setWarning('AIRBORNE · HOLD ARMS UP', 2.2)
+          this.emit('AIRBORNE', 'Wave 1 · collect the star line', 'good')
+          this.audio.chime('ring')
+        } else {
+          this.setWarning('ROTATE · RAISE YOUR HANDS', 0.25)
+        }
+      }
+      if (this.position.z < -335) this.finishTraining(false, 'Runway overrun')
+      if (this.finished) {
+        this.applyPlaneTransform()
+        return
+      }
+      this.applyPlaneTransform()
+      return
+    }
+
+    if (this.trainingPhase === 'flight') {
+      this.speed = damp(this.speed, 43, 1.1, dt)
+      this.throttle = 0.88
+      this.position.z -= this.speed * dt
+      this.position.x += this.roll * 23 * dt
+      this.position.y += Math.sin(this.pitch) * this.speed * 0.88 * dt - 0.32 * dt
+      this.position.x = clamp(this.position.x, -150, 150)
+      this.position.y = Math.min(this.position.y, 170)
+      if (this.position.y < 2.2) {
+        this.finishTraining(false, 'Terrain strike')
+        this.applyPlaneTransform()
+        return
+      }
+      this.checkTrainingStars()
+      if (this.finished) {
+        this.applyPlaneTransform()
+        return
+      }
+      this.checkTrainingBalloons()
+      if (this.finished) {
+        this.applyPlaneTransform()
+        return
+      }
+      const waveEnd = -430 - (this.trainingWave - 1) * 720 - STARS_PER_WAVE * 43 - 70
+      if (this.position.z < waveEnd) {
+        if (this.trainingWave < TRAINING_WAVES) {
+          this.trainingWave += 1
+          this.emit(`WAVE ${this.trainingWave}`, 'Same route · new star line', 'good')
+          this.audio.chime('ring')
+        } else {
+          this.trainingPhase = 'landing'
+          this.speed = 38
+          this.position.x = clamp(this.position.x, -18, 18)
+          this.position.y = Math.min(this.position.y, 78)
+          this.pitch = -0.03
+          this.setWarning('FINAL APPROACH · LAND ON THE RUNWAY', 3)
+          this.emit('FINAL APPROACH', 'Lower your arms and touch down on the far runway', 'neutral')
+        }
+      }
+      this.applyPlaneTransform()
+      return
+    }
+
+    if (this.trainingPhase === 'landing') {
+      this.speed = damp(this.speed, 30, 0.28, dt)
+      this.throttle = clamp(this.speed / 48, 0, 1)
+      this.position.z -= this.speed * dt
+      this.position.x = damp(this.position.x, input.roll * 18, 1.8, dt)
+      this.pitch = damp(this.pitch, clamp(input.pitch * 0.16 - 0.035, -0.16, 0.06), 3, dt)
+      const runwayStart = LANDING_RUNWAY_Z + 350
+      const runwayEnd = LANDING_RUNWAY_Z - 350
+      const distanceToRunway = Math.max(0, this.position.z - runwayStart)
+      const controlAuthority = Math.min(7, distanceToRunway * 0.02)
+      const glideAltitude = Math.max(2.1, 2.1 + distanceToRunway * 0.062 + input.pitch * controlAuthority)
+      this.position.y = damp(this.position.y, glideAltitude, 1.15, dt)
+      this.position.y = Math.min(this.position.y, 170)
+      if (this.position.y <= 2.35) {
+        const onRunway = this.position.z <= runwayStart && this.position.z >= runwayEnd && Math.abs(this.position.x) < 25
+        const gentle = this.pitch > -0.22
+        this.position.y = 2.1
+        if (onRunway && gentle) this.finishTraining(true, 'Smooth landing')
+        else this.finishTraining(false, onRunway ? 'Hard landing' : 'Missed the runway')
+      } else if (this.position.z < runwayEnd - 20) {
+        this.finishTraining(false, 'Landing runway overrun')
+      }
+      this.applyPlaneTransform()
+    }
+  }
+
+  private handlePauseGesture() {
+    if (this.controlsRef.current.pause && !this.pauseLatch) {
+      this.pauseLatch = true
+      this.callbacks.onPauseRequest()
+    } else if (!this.controlsRef.current.pause) {
+      this.pauseLatch = false
+    }
+  }
+
+  private updateTrainingObjects(time: number) {
+    if (!this.starMesh) return
+    this.trainingStars.forEach((star, index) => {
+      star.position.set(
+        star.base.x + Math.sin(time * 0.95 + star.phase) * 5.5,
+        star.base.y + Math.sin(time * 1.8 + star.phase) * 2.2,
+        star.base.z,
+      )
+      this.starDummy.position.copy(star.position)
+      this.starDummy.rotation.set(0, time * 1.9 + star.phase, Math.sin(time * 1.2 + star.phase) * 0.18)
+      this.starDummy.scale.setScalar(star.collected ? 0 : 1)
+      this.starDummy.updateMatrix()
+      this.starMesh!.setMatrixAt(index, this.starDummy.matrix)
+    })
+    this.starMesh.instanceMatrix.needsUpdate = true
+    this.trainingBalloons.forEach((balloon) => {
+      balloon.position.set(
+        balloon.base.x + Math.sin(time * 0.34 + balloon.phase) * 4,
+        balloon.base.y + Math.sin(time * 0.82 + balloon.phase) * 2.2,
+        balloon.base.z,
+      )
+      balloon.group.position.copy(balloon.position)
+      balloon.group.rotation.y = Math.sin(time * 0.28 + balloon.phase) * 0.16
+      balloon.group.rotation.z = balloon.hit ? damp(balloon.group.rotation.z, 0.35, 2, 0.016) : Math.sin(time * 0.42 + balloon.phase) * 0.035
+    })
+  }
+
+  private checkTrainingStars() {
+    this.trainingStars.forEach((star) => {
+      if (star.collected || star.position.distanceToSquared(this.position) > 38) return
+      star.collected = true
+      this.trainingStarsCollected += 1
+      this.combo += 1
+      this.score += 100
+      this.setWarning(`STAR ${this.trainingStarsCollected}/${this.trainingStars.length}`, 0.8)
+      this.emit('STAR COLLECTED', `${this.trainingStarsCollected}/${this.trainingStars.length}`, 'coin')
+      this.audio.chime('coin')
+      this.spawnBurst(star.position, 0xffd166)
+    })
+    for (const star of this.trainingStars) {
+      if (star.collected || this.position.z > star.position.z + 4) continue
+      star.collected = true
+      this.trainingMissedStars += 1
+      this.combo = 0
+      this.setWarning(`MISSED STAR ${this.trainingMissedStars}/3`, 1.2)
+      this.emit('STAR MISSED', `${this.trainingMissedStars}/3 misses`, 'bad')
+      this.audio.chime('miss')
+      if (this.trainingMissedStars + this.trainingHits >= 3) {
+        this.finishTraining(false, 'Three strikes · missed stars and balloon hits')
+        return
+      }
+    }
+  }
+
+  private checkTrainingBalloons() {
+    if (this.trainingHitCooldown > 0) return
+    for (const balloon of this.trainingBalloons) {
+      if (balloon.hit) continue
+      const dx = Math.abs(this.position.x - balloon.position.x)
+      const dz = Math.abs(this.position.z - balloon.position.z)
+      const dy = this.position.y - balloon.position.y
+      if (dx < 10.5 && dz < 10.5 && dy > -14 && dy < 13.5) {
+        balloon.hit = true
+        balloon.envelopeMaterial.color.set(0x6b625b)
+        this.trainingHits += 1
+        this.trainingHitCooldown = 1.1
+        this.combo = 0
+        this.setWarning(`BALLOON HIT · ${this.trainingHits}/3 STRIKES`, 1.4)
+        this.emit('BALLOON HIT', `${this.trainingHits}/3 strikes · fly above them`, 'bad')
+        this.audio.chime('miss')
+        this.spawnBurst(balloon.position, 0xff775f)
+        if (this.trainingHits + this.trainingMissedStars >= 3) this.finishTraining(false, 'Three strikes · missed stars and balloon hits')
+        break
+      }
+    }
+  }
+
+  private finishTraining(success: boolean, reason: string) {
+    if (this.finished) return
+    this.finished = true
+    this.running = false
+    this.keys.clear()
+    this.virtualRoll = 0
+    this.virtualPitch = 0
+    this.trainingPhase = 'complete'
+    this.emit(success ? 'TRAINING COMPLETE' : 'TRAINING ENDED', reason, success ? 'good' : 'bad')
+    this.audio.chime(success ? 'finish' : 'miss')
+    this.callbacks.onFinish({
+      mode: this.mode,
+      map: this.mapId,
+      elapsed: this.elapsed,
+      score: this.score,
+      coins: 0,
+      rings: 0,
+      ringsTotal: 0,
+      accuracy: this.trainingStarsCollected / Math.max(1, this.trainingStars.length),
+      outcome: success ? 'complete' : 'failed',
+      waves: this.trainingWave,
+      stars: this.trainingStarsCollected,
+      starsTotal: this.trainingStars.length,
+      hits: this.trainingHits,
+      missedStars: this.trainingMissedStars,
+      reason,
+    })
   }
 
   private applyPlaneTransform() {
@@ -1193,7 +1760,9 @@ export class FlightScene {
       ? clamp(this.ringsPassed / RING_COUNT, 0, 1)
       : this.mode === 'coins'
         ? clamp(this.elapsed / 60, 0, 1)
-        : clamp((-this.position.z) / 1800, 0, 1)
+        : this.mode === 'training'
+          ? clamp((-this.position.z + 220) / 3370, 0, 1)
+          : clamp((-this.position.z) / 1800, 0, 1)
     return {
       speed: Math.round(this.speed * 1.94384),
       altitude: Math.round(this.position.y * 3.28084),
@@ -1208,6 +1777,14 @@ export class FlightScene {
       warning: this.warning && this.worldTime < this.warningUntil ? this.warning : null,
       roll: this.roll,
       pitch: this.pitch,
+      trainingPhase: this.trainingPhase,
+      wave: this.trainingWave,
+      stars: this.trainingStarsCollected,
+      starsTotal: this.trainingStars.length || TRAINING_WAVES * STARS_PER_WAVE,
+      hits: this.trainingHits,
+      missedStars: this.trainingMissedStars,
+      maxStrikes: 3,
+      throttle: this.throttle,
     }
   }
 
@@ -1236,13 +1813,19 @@ export class FlightScene {
       rings: this.ringsPassed,
       ringsTotal: RING_COUNT,
       accuracy: this.ringsPassed / RING_COUNT,
+      outcome: this.mode === 'coins' ? 'timeup' : 'complete',
+      waves: 0,
+      stars: 0,
+      starsTotal: 0,
+      hits: 0,
+      missedStars: 0,
     })
   }
 
   configure(mapId: MapId, mode: ModeId) {
-    const mapChanged = mapId !== this.mapId
+    const courseChanged = mapId !== this.mapId || mode !== this.mode
     this.mode = mode
-    if (mapChanged) this.setMap(mapId)
+    if (courseChanged) this.setMap(mapId)
     this.reset()
   }
 
@@ -1250,17 +1833,26 @@ export class FlightScene {
     this.running = false
     this.paused = false
     this.finished = false
+    this.menuFlight = false
     this.pauseLatch = false
     this.elapsed = 0
     this.score = 0
     this.coinsCollected = 0
     this.ringsPassed = 0
     this.combo = 0
-    this.speed = 36
+    this.trainingPhase = 'takeoff'
+    this.trainingWave = 1
+    this.trainingMissedStars = 0
+    this.trainingStarsCollected = 0
+    this.trainingHits = 0
+    this.trainingHitCooldown = 0
+    this.throttle = 0
+    this.speed = this.mode === 'training' ? 8 : 36
     this.roll = 0
     this.pitch = 0
     this.warning = null
-    this.position.set(courseX(this.mapId, 0), courseY(this.mapId, 0), 35)
+    if (this.mode === 'training') this.position.set(0, 1.9, 220)
+    else this.position.set(courseX(this.mapId, 0), courseY(this.mapId, 0), 35)
     this.rings.forEach((ring) => {
       ring.index = this.rings.indexOf(ring)
       ring.group.position.copy(this.coursePoint(ring.index))
@@ -1287,6 +1879,14 @@ export class FlightScene {
       coin.collected = false
       coin.collectedAt = 0
     })
+    this.trainingStars.forEach((star) => { star.collected = false })
+    const balloonColors = [0xf26b4f, 0xf4d35e, 0x5bc0be, 0xe78f5d, 0x8ecb7a]
+    this.trainingBalloons.forEach((balloon, index) => {
+      balloon.hit = false
+      balloon.group.rotation.z = 0
+      balloon.envelopeMaterial.color.set(balloonColors[index % balloonColors.length])
+    })
+    this.updateTrainingObjects(0)
     this.updateTiles(true)
     this.applyPlaneTransform()
     // Snap the chase camera after a reset so the aircraft starts perfectly centered.
@@ -1301,6 +1901,7 @@ export class FlightScene {
     this.running = true
     this.paused = false
     this.finished = false
+    this.menuFlight = false
     this.previousTime = performance.now()
   }
 
@@ -1321,6 +1922,7 @@ export class FlightScene {
     this.running = false
     this.paused = false
     this.finished = false
+    this.menuFlight = true
     this.position.set(0, 58, 40)
   }
 
@@ -1355,12 +1957,16 @@ export class FlightScene {
     window.removeEventListener('keyup', this.onKeyUp)
     window.removeEventListener('blur', this.onBlur)
     this.audio.dispose()
+    this.bursts.forEach((burst) => disposeObject(burst.mesh))
+    this.bursts = []
     this.tiles.forEach((tile) => disposeObject(tile))
     this.tiles.clear()
     this.ringsGroup.children.forEach((child) => disposeObject(child))
+    this.trainingGroup.children.forEach((child) => disposeObject(child))
     if (this.coinMesh) disposeObject(this.coinMesh)
     if (this.water) disposeObject(this.water)
     if (this.sky) disposeObject(this.sky)
+    this.skyTexture?.dispose()
     disposeObject(this.plane)
     this.renderer.dispose()
   }

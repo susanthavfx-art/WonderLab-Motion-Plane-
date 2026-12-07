@@ -86,6 +86,30 @@ export function MapThumbnail({ map, large = false }: { map: MapConfig; large?: b
           </g>
         </>
       )}
+      {map.id === 'airfield' && (
+        <>
+          <path d="M0 105c55-23 94-12 145-4s112-16 175-2v49H0Z" fill="#7fa653" />
+          <path d="m98 148 62-54 54 54Z" fill="#48575a" />
+          <path d="m108 148 52-45 45 45Z" fill="#69777a" />
+          <g stroke="#f5edcf" strokeWidth="2" strokeDasharray="7 7">
+            <path d="m160 148 0-45" />
+          </g>
+          <g fill="#e7dfc2">
+            <rect x="42" y="82" width="42" height="25" /><path d="m38 82 25-14 25 14Z" fill="#9caaa8" />
+            <rect x="232" y="72" width="35" height="34" /><rect x="237" y="78" width="25" height="8" fill="#7d999d" />
+          </g>
+          <g stroke="#655841" strokeWidth="3" fill="none">
+            <path d="M91 107V68m-14 12h28M91 68l13 12H91Z" />
+          </g>
+          <g fill="#416b3d">
+            <path d="m23 112 9-25 9 25Zm18 8 11-30 11 30Zm243-4 9-24 9 24Z" />
+          </g>
+          <g fill="#ffd166">
+            <path d="m176 47 2.5 6 6.5.5-5 4.3 1.5 6.4-5.5-3.4-5.5 3.4 1.5-6.4-5-4.3 6.5-.5Z" />
+            <path d="m211 61 2 5 5 .4-4 3.4 1.2 5-4.2-2.7-4.2 2.7 1.2-5-4-3.4 5-.4Z" />
+          </g>
+        </>
+      )}
       <g transform="translate(160 75)">
         <ellipse rx="31" ry="24" fill="none" stroke="#fff3d6" strokeWidth="5" opacity=".92" />
         <path d="M0-7 5 2 22 5 7 8 5 16 0 9-8 12-5 5-17 1-5-2-4-9Z" fill="#f17a38" />

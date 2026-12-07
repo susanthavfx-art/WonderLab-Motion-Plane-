@@ -10,7 +10,10 @@ import {
   Gauge,
   Hand,
   Pause,
+  PlaneTakeoff,
+  ShieldAlert,
   ShieldCheck,
+  Star,
   Timer,
 } from 'lucide-react'
 import { formatTime, getMap, getMode } from '../data'
@@ -54,6 +57,7 @@ export function Hud({
 }: HudProps) {
   const map = getMap(mapId)
   const mode = getMode(modeId)
+  const trainingLabel = stats.trainingPhase === 'takeoff' ? 'TAKEOFF' : stats.trainingPhase === 'landing' ? 'FINAL APPROACH' : stats.trainingPhase === 'complete' ? 'COMPLETE' : 'AIRBORNE'
   const horizonStyle = {
     '--horizon-roll': `${stats.roll * -32}deg`,
     '--horizon-pitch': `${stats.pitch * 24}px`,
@@ -69,26 +73,41 @@ export function Hud({
         </div>
 
         <div className="objective">
-          <div className="objective__label">
-            {modeId === 'time' ? <Timer size={13} /> : modeId === 'coins' ? <Coins size={13} /> : <Crosshair size={13} />}
-            {modeId === 'time' ? 'TIME TRIAL' : modeId === 'coins' ? 'COIN RUSH' : 'FREE ROAM'}
-          </div>
-          <div className="objective__value">
-            {modeId === 'coins' ? formatTime(stats.remaining ?? 0, true) : modeId === 'time' ? formatTime(stats.elapsed, true) : '∞'}
-            {modeId === 'coins' && <span className="objective__coins"><Coins size={16} /> {stats.coins}</span>}
-          </div>
-          {modeId === 'time' && (
-            <div className="objective__progress">
-              <div className="ring-dots" aria-label={`${stats.rings} of ${stats.ringsTotal} rings cleared`}>
-                {Array.from({ length: stats.ringsTotal }).map((_, index) => <i key={index} className={index < stats.rings ? 'is-done' : index === stats.rings ? 'is-next' : ''} />)}
+          {modeId === 'training' ? (
+            <>
+              <div className="objective__label"><PlaneTakeoff size={13} /> TRAINING FLY · WAVE {stats.wave}/3</div>
+              <div className="objective__value objective__value--text">{trainingLabel}</div>
+              <div className="objective__bar"><span style={{ width: `${stats.progress * 100}%` }} /></div>
+              <div className="training-meta">
+                <span><Star size={11} /> {stats.stars}/{stats.starsTotal}</span>
+                <span className="training-hits" title={`${stats.hits} balloon hits · ${stats.missedStars} missed stars`}>{Array.from({ length: stats.maxStrikes }).map((_, index) => <i key={index} className={index < stats.hits + stats.missedStars ? 'is-hit' : ''} />)} HITS {stats.hits} · MISSES {stats.missedStars}</span>
               </div>
-              <span>{stats.rings}/{stats.ringsTotal} RINGS</span>
-            </div>
+              {(stats.trainingPhase === 'takeoff' || stats.trainingPhase === 'landing') && (
+                <div className="throttle-row"><span>THROTTLE</span><div><i style={{ width: `${stats.throttle * 100}%` }} /></div><b>{Math.round(stats.throttle * 100)}%</b></div>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="objective__label">
+                {modeId === 'time' ? <Timer size={13} /> : modeId === 'coins' ? <Coins size={13} /> : <Crosshair size={13} />}
+                {modeId === 'time' ? 'TIME TRIAL' : modeId === 'coins' ? 'COIN RUSH' : 'FREE ROAM'}
+              </div>
+              <div className="objective__value">
+                {modeId === 'coins' ? formatTime(stats.remaining ?? 0, true) : modeId === 'time' ? formatTime(stats.elapsed, true) : '∞'}
+                {modeId === 'coins' && <span className="objective__coins"><Coins size={16} /> {stats.coins}</span>}
+              </div>
+              {modeId === 'time' && (
+                <div className="objective__progress">
+                  <div className="ring-dots" aria-label={`${stats.rings} of ${stats.ringsTotal} rings cleared`}>
+                    {Array.from({ length: stats.ringsTotal }).map((_, index) => <i key={index} className={index < stats.rings ? 'is-done' : index === stats.rings ? 'is-next' : ''} />)}
+                  </div>
+                  <span>{stats.rings}/{stats.ringsTotal} RINGS</span>
+                </div>
+              )}
+              {modeId === 'coins' && <div className="objective__bar"><span style={{ width: `${(1 - stats.progress) * 100}%` }} /></div>}
+              {modeId === 'free' && <div className="objective__free">NO TIMER · NO SCORE · NO LIMITS</div>}
+            </>
           )}
-          {modeId === 'coins' && (
-            <div className="objective__bar"><span style={{ width: `${(1 - stats.progress) * 100}%` }} /></div>
-          )}
-          {modeId === 'free' && <div className="objective__free">NO TIMER · NO SCORE · NO LIMITS</div>}
         </div>
 
         <div className="hud__actions">
@@ -99,7 +118,7 @@ export function Hud({
 
       <div className="hud__reticle"><span /><span /><i /></div>
 
-      {stats.warning && <div className="flight-warning"><span>!</span>{stats.warning}</div>}
+      {stats.warning && <div className="flight-warning"><span>{modeId === 'training' ? <ShieldAlert size={11} /> : '!'}</span>{stats.warning}</div>}
 
       {stats.combo >= 3 && modeId !== 'free' && <div className="combo"><strong>{stats.combo}×</strong><span>FLOW CHAIN</span></div>}
 
@@ -127,7 +146,15 @@ export function Hud({
             {inputMethod === 'webcam' ? <Hand size={15} /> : <span className="key-assist">WASD</span>}
             <span>{inputMethod === 'webcam' ? gesture : 'KEYBOARD CONTROL'}</span>
           </div>
-          <p>{inputMethod === 'webcam' ? 'LEAN TO BANK  ·  ARMS UP TO CLIMB  ·  HANDS ON HEAD TO PAUSE' : 'A / D BANK  ·  W / S CLIMB & DIVE  ·  ESC PAUSE'}</p>
+          <p>{modeId === 'training'
+            ? stats.trainingPhase === 'takeoff'
+              ? inputMethod === 'webcam' ? 'AUTO THROTTLE · RAISE HANDS AT ROTATE SPEED' : 'AUTO THROTTLE · HOLD W OR ↑ AT ROTATE SPEED'
+              : stats.trainingPhase === 'landing'
+                ? inputMethod === 'webcam' ? 'LOWER ARMS TO DESCEND · ALIGN WITH THE RUNWAY' : 'HOLD S OR ↓ TO DESCEND · CENTER ON THE RUNWAY'
+                : inputMethod === 'webcam' ? 'HOLD ARMS UP TO HOLD ALTITUDE · FLY OVER BALLOONS' : 'W / S CLIMB & DIVE · FOLLOW THE STAR LINE'
+            : inputMethod === 'webcam'
+              ? 'LEAN TO BANK · ARMS UP TO CLIMB · HANDS ON HEAD TO PAUSE'
+              : 'A / D BANK · W / S CLIMB & DIVE · ESC PAUSE'}</p>
         </div>
 
         <div className="hud__right">
