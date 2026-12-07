@@ -310,6 +310,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .results-card__score strong { color: var(--orange); font-family: var(--display); font-size: 68px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
 .results-card__grid { display: grid; grid-template-columns: repeat(4,1fr); gap: 6px; margin-bottom: 20px; }
 .results-card__grid--training { grid-template-columns: repeat(5,1fr); }
+.results-card__grid--round { grid-template-columns: repeat(3,1fr); }
 .results-card__grid > div { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 12px 5px; border: 1px solid var(--line); border-radius: 3px; background: rgba(255,255,255,.025); }
 .results-card__grid svg { color: var(--mint); }
 .results-card__grid span { color: var(--faint); font-size: 6px; font-weight: 700; letter-spacing: .11em; }
@@ -508,7 +509,7 @@ button { -webkit-tap-highlight-color: transparent; }
   .pause-card h2, .results-card h2 { font-size: 41px; }
   .pause-card__stats > div { padding: 9px; }
   .pause-card__stats strong { font-size: 22px; }
-  .results-card__grid, .results-card__grid--training { grid-template-columns: repeat(2,1fr); }
+  .results-card__grid, .results-card__grid--training, .results-card__grid--round { grid-template-columns: repeat(2,1fr); }
   .results-card__score strong { font-size: 58px; }
   .modal-backdrop { padding: 12px; }
   .modal { max-height: calc(100dvh - 24px); padding: 25px 18px; }

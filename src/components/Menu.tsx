@@ -3,17 +3,14 @@ import {
   Camera,
   Check,
   ChevronRight,
-  Coins,
   HelpCircle,
-  Infinity as InfinityIcon,
   Keyboard,
   LoaderCircle,
-  Lock,
   MapPin,
   PlaneTakeoff,
   Play,
   Settings2,
-  Shield,
+  Target,
   Timer,
   Volume2,
   VolumeX,
@@ -50,11 +47,8 @@ interface MenuProps {
 }
 
 const modeIcons = {
-  time: Timer,
-  coins: Coins,
-  free: InfinityIcon,
   training: PlaneTakeoff,
-  warfield: Shield,
+  advanced: Target,
 }
 
 export function Menu({
@@ -105,11 +99,11 @@ export function Menu({
         <section className="hero">
           <div className="hero__eyebrow"><span /> WEBCAM FLIGHT SIMULATOR <b>V 1.0</b></div>
           <h1>YOUR BODY.<br /><em>YOUR SKY.</em></h1>
-          <p className="hero__copy">{selectedMode === 'training' ? 'Start on the runway. Raise your hands to rotate, collect moving star lines, fly over the balloons, then bring it home for a perfect landing.' : 'No controller. No cockpit. Just spread your arms and fly. Lean into every turn, chase the rings, and find your line.'}</p>
+          <p className="hero__copy">{selectedMode === 'training' ? 'Start on the runway. Raise your hands to rotate, collect each star round, fly over the balloons, then bring it home for a perfect landing.' : 'Thread every ring, bank between detailed city buildings, and clear three precision rounds. Three ring hits or misses end the run.'}</p>
           <div className="hero__actions">
             <button className="button button--primary button--large" onClick={onStart} disabled={!sceneReady} data-pose-action="start">
               {sceneReady ? <Play size={18} fill="currentColor" /> : <LoaderCircle size={18} className="spin" />}
-              {sceneReady ? (selectedMode === 'training' ? 'START TRAINING' : 'START FLYING') : 'PREPARING AIRCRAFT'}
+              {sceneReady ? (selectedMode === 'training' ? 'START TRAINING' : 'START ADVANCED') : 'PREPARING AIRCRAFT'}
               <ArrowRight size={18} />
             </button>
             <button className="button button--ghost button--large" onClick={onHow} data-pose-action="how"><HelpCircle size={18} /> HOW TO FLY</button>
@@ -162,7 +156,7 @@ export function Menu({
               <div><span><KeyCap>A</KeyCap><KeyCap>D</KeyCap></span><p>Bank left / right</p></div>
               <div><span><KeyCap>W</KeyCap><KeyCap>S</KeyCap></span><p>Climb / dive</p></div>
               <div><span><KeyCap>ESC</KeyCap></span><p>Pause flight</p></div>
-              <small>{selectedMode === 'training' ? 'Auto throttle. Hold W at rotate speed; S to descend.' : 'Arrow keys work too. Great for testing your line.'}</small>
+              <small>{selectedMode === 'training' ? 'Auto throttle. Hold W at rotate speed; S to descend.' : 'A / D bank through rings. Avoid buildings and clipped ring edges.'}</small>
             </div>
           )}
         </aside>
@@ -178,16 +172,11 @@ export function Menu({
                 <button
                   key={mode.id}
                   className={selectedMode === mode.id ? 'is-active' : ''}
-                  onClick={() => {
-                    onMode(mode.id)
-                    if (mode.id === 'training') onMap('airfield')
-                  }}
-                  disabled={mode.id === 'warfield'}
-                  title={mode.id === 'warfield' ? 'Coming soon' : undefined}
+                  onClick={() => onMode(mode.id)}
                   data-pose-action={`mode-${mode.id}`}
                 >
                   <Icon size={15} /><span>{mode.name}</span>
-                  {mode.id === 'warfield' ? <Lock size={11} /> : selectedMode === mode.id ? <Check size={12} /> : null}
+                  {selectedMode === mode.id ? <Check size={12} /> : null}
                 </button>
               )
             })}
@@ -199,7 +188,7 @@ export function Menu({
               key={map.id}
               className={`map-card ${selectedMap === map.id ? 'is-active' : ''}`}
               onClick={() => onMap(map.id)}
-              disabled={selectedMode === 'training' && map.id !== 'airfield'}
+              disabled={(selectedMode === 'training' && map.id !== 'airfield') || (selectedMode === 'advanced' && map.id === 'airfield')}
               data-pose-action={`map-${map.id}`}
               aria-pressed={selectedMap === map.id}
             >
@@ -218,7 +207,7 @@ export function Menu({
         </div>
         <div className="route-dock__footer">
           <span>{MODES.find((mode) => mode.id === selectedMode)?.description}</span>
-          {selectedMode === 'time' && best ? <span className="best-time"><Timer size={12} /> PERSONAL BEST <strong>{formatTime(best, true)}</strong></span> : <span className="route-dock__hint">SELECT A MODE + ROUTE, THEN TAKE FLIGHT <ArrowRight size={12} /></span>}
+          {selectedMode === 'advanced' && best ? <span className="best-time"><Timer size={12} /> PERSONAL BEST <strong>{formatTime(best, true)}</strong></span> : <span className="route-dock__hint">SELECT A MODE + ROUTE, THEN TAKE FLIGHT <ArrowRight size={12} /></span>}
         </div>
       </section>
     </div>

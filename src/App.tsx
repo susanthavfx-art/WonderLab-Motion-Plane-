@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Hand } from 'lucide-react'
 import { Menu } from './components/Menu'
 import { Hud } from './components/Hud'
-import { Countdown, EventToast, HowToPlay, PauseOverlay, ResultsOverlay, SettingsModal } from './components/Overlays'
+import { Countdown, EventToast, HowToPlay, PauseOverlay, ResultsOverlay, RoundCompleteOverlay, SettingsModal } from './components/Overlays'
 import { FlightScene } from './game/FlightScene'
 import { usePoseControl } from './motion/usePoseControl'
 import type {
@@ -21,10 +21,10 @@ const initialStats: GameStats = {
   score: 0,
   coins: 0,
   elapsed: 0,
-  remaining: 60,
+  remaining: null,
   progress: 0,
   rings: 0,
-  ringsTotal: 14,
+  ringsTotal: 15,
   combo: 0,
   warning: null,
   roll: 0,
@@ -35,6 +35,7 @@ const initialStats: GameStats = {
   starsTotal: 36,
   hits: 0,
   missedStars: 0,
+  missedRings: 0,
   maxStrikes: 3,
   throttle: 0,
 }
@@ -68,6 +69,7 @@ export default function App() {
   const [webglError, setWebglError] = useState<string | null>(null)
   const [countdown, setCountdown] = useState<number | string>(3)
   const [finishStats, setFinishStats] = useState<FinishStats | null>(null)
+  const [roundStats, setRoundStats] = useState<GameStats | null>(null)
   const [isBest, setIsBest] = useState(false)
   const [bestTimes, setBestTimes] = useState(bestTimesRef.current)
   const [soundEnabled, setSoundEnabled] = useState(true)
@@ -106,8 +108,9 @@ export default function App() {
         },
         onFinish: (result) => {
           setFinishStats(result)
+          setRoundStats(null)
           setPhase('finished')
-          if (result.mode === 'time') {
+          if (result.mode === 'advanced' && result.outcome === 'complete') {
             const previous = bestTimesRef.current[result.map]
             const newBest = !previous || result.elapsed < previous
             setIsBest(newBest)
@@ -121,6 +124,11 @@ export default function App() {
             setIsBest(false)
           }
         },
+        onRoundComplete: (result) => {
+          setRoundStats(result)
+          setPhase('round')
+        },
+        onLoading: () => setSceneReady(false),
         onReady: () => setSceneReady(true),
       })
       gameRef.current = game
@@ -155,14 +163,13 @@ export default function App() {
   }, [gameEvent])
 
   const handleModeSelect = useCallback((mode: ModeId) => {
-    if (mode === 'warfield') return
     setSelectedMode(mode)
     if (mode === 'training') setSelectedMap('airfield')
-  }, [])
+    else if (selectedMap === 'airfield') setSelectedMap('skyline')
+  }, [selectedMap])
 
   const startFlight = useCallback(() => {
     if (!sceneReady) return
-    if (selectedMode === 'warfield') return
     if (inputMethod === 'webcam' && cameraStatus !== 'on') {
       setModal(null)
       setGameEvent({
@@ -176,6 +183,7 @@ export default function App() {
     gameRef.current?.unlockAudio()
     gameRef.current?.configure(selectedMap, selectedMode)
     setFinishStats(null)
+    setRoundStats(null)
     setGameEvent(null)
     setCountdown(3)
     setPhase('countdown')
@@ -214,16 +222,24 @@ export default function App() {
   const restartFlight = useCallback(() => {
     gameRef.current?.configure(selectedMap, selectedMode)
     setFinishStats(null)
+    setRoundStats(null)
     setGameEvent(null)
     setCountdown(3)
     setPhase('countdown')
   }, [selectedMap, selectedMode])
+
+  const nextRound = useCallback(() => {
+    gameRef.current?.nextRound()
+    setRoundStats(null)
+    setPhase('playing')
+  }, [])
 
   const quitToHangar = useCallback(() => {
     gameRef.current?.showMenu()
     setPhase('menu')
     setModal(null)
     setFinishStats(null)
+    setRoundStats(null)
     setGameEvent(null)
     setPoseCursor(null)
   }, [])
@@ -263,7 +279,7 @@ export default function App() {
     }
     const interval = window.setInterval(() => {
       const controls = controlsRef.current
-      const interactive = phaseRef.current === 'menu' || phaseRef.current === 'paused' || phaseRef.current === 'finished'
+      const interactive = phaseRef.current === 'menu' || phaseRef.current === 'paused' || phaseRef.current === 'round' || phaseRef.current === 'finished'
       if (cameraStatus !== 'on' || !controls.active || !controls.cursor || !interactive) {
         setPoseCursor(null)
         clearHover()
@@ -312,7 +328,7 @@ export default function App() {
     }
   }, [cameraStatus, controlsRef, inputMethod, resumeFlight])
 
-  const showHud = phase === 'playing' || phase === 'countdown' || phase === 'paused'
+  const showHud = phase === 'playing' || phase === 'countdown' || phase === 'paused' || phase === 'round'
 
   return (
     <div className={`app app--${phase}`}>
@@ -382,6 +398,9 @@ export default function App() {
           onSettings={() => setModal('settings')}
           onQuit={quitToHangar}
         />
+      )}
+      {phase === 'round' && roundStats && (
+        <RoundCompleteOverlay stats={roundStats} modeId={selectedMode} onNext={nextRound} onQuit={quitToHangar} />
       )}
       {phase === 'finished' && finishStats && (
         <ResultsOverlay stats={finishStats} isBest={isBest} onAgain={restartFlight} onHangar={quitToHangar} />

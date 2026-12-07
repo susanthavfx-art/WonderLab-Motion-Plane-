@@ -1,11 +1,13 @@
 import * as THREE from 'three'
 import type { MutableRefObject } from 'react'
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import {
   BALLOONS_PER_WAVE,
   LANDING_RUNWAY_Z,
+  MAX_STRIKES,
   RING_COUNT,
   RING_SPACING,
+  RINGS_PER_ROUND,
   STARS_PER_WAVE,
   TAKEOFF_SPEED,
   TRAINING_WAVES,
@@ -29,7 +31,9 @@ interface SceneCallbacks {
   onStats: (stats: GameStats) => void
   onEvent: (event: GameEvent) => void
   onFinish: (stats: FinishStats) => void
+  onRoundComplete: (stats: GameStats) => void
   onPauseRequest: () => void
+  onLoading: () => void
   onReady: () => void
 }
 
@@ -41,14 +45,8 @@ interface RingData {
   index: number
   resolved: boolean
   hit: boolean
+  mistake: 'none' | 'hit' | 'miss'
   resolvedAt: number
-}
-
-interface CoinData {
-  position: THREE.Vector3
-  collected: boolean
-  collectedAt: number
-  phase: number
 }
 
 interface TrainingStar {
@@ -76,7 +74,44 @@ interface BurstParticle {
   maxLife: number
 }
 
+interface SceneryAssets {
+  runway: THREE.Group | null
+  airport: Record<string, THREE.Group>
+  lowpoly: Record<string, THREE.Group>
+  city: THREE.Group[]
+}
+
+interface BuildingCollider {
+  minX: number
+  maxX: number
+  minZ: number
+  maxZ: number
+  height: number
+}
+
 const TILE_SIZE = 720
+const CITY_BUILDING_NAMES = [
+  'sr_house_9-floors_07001_4',
+  'sr_house_9-floors_07002_5',
+  'sr_house_9-floors_07003_6',
+  'sr_house_9-floors_03_7',
+  'sr_house_9-floors_03001_8',
+  'sr_house_9-floors_03002_9',
+  'sr_house_9-floors_03003_10',
+  'sr_house_9-floors_02_12',
+  'sr_house_9-floors_02001_17',
+  'sr_house_5-floors_03_14',
+  'sr_house_5-floors_01_15',
+  'sr_house_5-floors_01002_16',
+  'office01_23',
+  'office04_24',
+  'mall_22',
+  'theatre01_21',
+]
+
+function emptySceneryAssets(): SceneryAssets {
+  return { runway: null, airport: {}, lowpoly: {}, city: [] }
+}
 
 function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, value))
@@ -105,6 +140,58 @@ function disposeObject(object: THREE.Object3D) {
       materials.forEach((material) => material.dispose())
     }
   })
+}
+
+function cloneSceneryObject(source: THREE.Object3D) {
+  const clone = source.clone(true)
+  clone.traverse((child) => {
+    if (!(child instanceof THREE.Mesh)) return
+    child.geometry = child.geometry.clone()
+    child.material = Array.isArray(child.material)
+      ? child.material.map((material) => material.clone())
+      : child.material.clone()
+  })
+  return clone
+}
+
+function prepareScenerySelection(source: THREE.Object3D, names: string[]) {
+  const content = new THREE.Group()
+  source.updateMatrixWorld(true)
+  names.forEach((name) => {
+    const object = source.getObjectByName(name)
+    if (!object) return
+    const clone = cloneSceneryObject(object)
+    object.matrixWorld.decompose(clone.position, clone.quaternion, clone.scale)
+    content.add(clone)
+  })
+  const wrapper = new THREE.Group()
+  wrapper.add(content)
+  if (content.children.length > 0) {
+    content.updateMatrixWorld(true)
+    const box = new THREE.Box3().setFromObject(content)
+    const center = box.getCenter(new THREE.Vector3())
+    content.position.set(-center.x, -box.min.y, -center.z)
+  }
+  return wrapper
+}
+
+function disposeSceneryAssets(assets: SceneryAssets) {
+  const roots = [assets.runway, ...Object.values(assets.airport), ...Object.values(assets.lowpoly), ...assets.city]
+    .filter((object): object is THREE.Group => Boolean(object))
+  const textures = new Set<THREE.Texture>()
+  roots.forEach((root) => {
+    root.traverse((child) => {
+      if (!(child instanceof THREE.Mesh)) return
+      const materials = Array.isArray(child.material) ? child.material : [child.material]
+      materials.forEach((material) => {
+        for (const value of Object.values(material)) {
+          if (value instanceof THREE.Texture) textures.add(value)
+        }
+      })
+    })
+    disposeObject(root)
+  })
+  textures.forEach((texture) => texture.dispose())
 }
 
 class FlightAudio {
@@ -194,10 +281,13 @@ export class FlightScene {
   private ringsGroup = new THREE.Group()
   private tiles = new Map<string, THREE.Group>()
   private rings: RingData[] = []
-  private coins: CoinData[] = []
-  private coinMesh: THREE.InstancedMesh | null = null
-  private coinDummy = new THREE.Object3D()
   private trainingGroup = new THREE.Group()
+  private obstacleGroup = new THREE.Group()
+  private buildingColliders: BuildingCollider[] = []
+  private sceneryAssets: SceneryAssets = emptySceneryAssets()
+  private sceneryKey = ''
+  private sceneryLoadingKey = ''
+  private sceneryToken = 0
   private trainingStars: TrainingStar[] = []
   private trainingBalloons: TrainingBalloon[] = []
   private starMesh: THREE.InstancedMesh | null = null
@@ -242,7 +332,6 @@ export class FlightScene {
   private speed = 36
   private elapsed = 0
   private score = 0
-  private coinsCollected = 0
   private ringsPassed = 0
   private combo = 0
   private warning: string | null = null
@@ -253,6 +342,10 @@ export class FlightScene {
   private trainingStarsCollected = 0
   private trainingHits = 0
   private trainingHitCooldown = 0
+  private advancedMissedRings = 0
+  private advancedHitRings = 0
+  private advancedRoundResolved = 0
+  private roundWaiting = false
   private throttle = 0
 
   constructor(
@@ -305,6 +398,7 @@ export class FlightScene {
     this.scene.add(this.world)
     this.world.add(this.ringsGroup)
     this.scene.add(this.trainingGroup)
+    this.scene.add(this.obstacleGroup)
     this.scene.add(this.plane)
     this.buildSky()
     this.loadSkyTexture()
@@ -578,12 +672,6 @@ export class FlightScene {
       disposeObject(child)
     })
     this.rings = []
-    if (this.coinMesh) {
-      this.scene.remove(this.coinMesh)
-      disposeObject(this.coinMesh)
-      this.coinMesh = null
-    }
-    this.coins = []
     ;[...this.trainingGroup.children].forEach((child) => {
       this.trainingGroup.remove(child)
       disposeObject(child)
@@ -593,8 +681,103 @@ export class FlightScene {
     this.starMesh = null
     this.runwayGroup = null
     this.landingRunwayGroup = null
+    ;[...this.obstacleGroup.children].forEach((child) => {
+      this.obstacleGroup.remove(child)
+      disposeObject(child)
+    })
+    this.buildingColliders = []
+    this.requestScenery()
     this.buildCourse()
     this.updateTiles(true)
+  }
+
+  private getSceneryKey() {
+    return this.mapId === 'airfield'
+      ? 'airport'
+      : this.mapId === 'skyline'
+        ? 'city'
+        : this.mapId === 'fields' || this.mapId === 'bay'
+          ? 'lowpoly'
+          : 'none'
+  }
+
+  private requestScenery() {
+    const key = this.getSceneryKey()
+    if (key === 'none') {
+      this.sceneryKey = 'none'
+      return
+    }
+    if (this.sceneryKey === key || this.sceneryLoadingKey === key) return
+    disposeSceneryAssets(this.sceneryAssets)
+    this.sceneryAssets = emptySceneryAssets()
+    this.sceneryKey = ''
+    this.sceneryLoadingKey = key
+    this.readySent = false
+    this.callbacks.onLoading()
+    const token = ++this.sceneryToken
+    void this.loadScenery(key).then((assets) => {
+      if (this.disposed || token !== this.sceneryToken) {
+        disposeSceneryAssets(assets)
+        return
+      }
+      this.sceneryLoadingKey = ''
+      this.sceneryKey = key
+      this.sceneryAssets = assets
+      if (!this.running) this.setMap(this.mapId)
+    }).catch((error) => {
+      if (this.disposed || token !== this.sceneryToken) return
+      this.sceneryLoadingKey = ''
+      this.sceneryKey = key
+      console.warn('Scenery models could not be loaded; using procedural scenery.', error)
+    })
+  }
+
+  private loadGlb(path: string) {
+    return new Promise<GLTF>((resolve, reject) => {
+      new GLTFLoader().load(`${import.meta.env.BASE_URL}models/${path}`, resolve, undefined, reject)
+    })
+  }
+
+  private async loadScenery(key: string): Promise<SceneryAssets> {
+    const assets = emptySceneryAssets()
+    if (key === 'city') {
+      const result = await this.loadGlb('buildings_from_trainz_simulator_2012.glb')
+      assets.city = CITY_BUILDING_NAMES.map((name) => prepareScenerySelection(result.scene, [name]))
+        .filter((group) => group.children[0]?.children.length)
+      disposeObject(result.scene)
+      return assets
+    }
+
+    if (key === 'lowpoly') {
+      const result = await this.loadGlb('lowpoly_buildings_and_structures_collection.glb')
+      assets.lowpoly.house = prepareScenerySelection(result.scene, ['house1'])
+      assets.lowpoly.barn = prepareScenerySelection(result.scene, ['barn1'])
+      disposeObject(result.scene)
+      return assets
+    }
+
+    const [airportResult, packResult, lowpolyResult] = await Promise.allSettled([
+      this.loadGlb('airport.glb'),
+      this.loadGlb('airport_outside_building_pack.glb'),
+      this.loadGlb('lowpoly_buildings_and_structures_collection.glb'),
+    ])
+    if (airportResult.status === 'fulfilled') {
+      assets.runway = prepareScenerySelection(airportResult.value.scene, ['parki2', 'parki'])
+      disposeObject(airportResult.value.scene)
+    }
+    if (packResult.status === 'fulfilled') {
+      const names = ['02.ControlTower', '03.AirplaneStairs', '04.Hangar', '06.Tunnel', '07.Modulo1', '07.Modulo2']
+      names.forEach((name) => {
+        assets.airport[name] = prepareScenerySelection(packResult.value.scene, [name])
+      })
+      disposeObject(packResult.value.scene)
+    }
+    if (lowpolyResult.status === 'fulfilled') {
+      assets.lowpoly.house = prepareScenerySelection(lowpolyResult.value.scene, ['house1'])
+      assets.lowpoly.barn = prepareScenerySelection(lowpolyResult.value.scene, ['barn1'])
+      disposeObject(lowpolyResult.value.scene)
+    }
+    return assets
   }
 
   private buildWater() {
@@ -620,6 +803,10 @@ export class FlightScene {
       this.buildTrainingCourse()
       return
     }
+    this.buildAdvancedCourse()
+  }
+
+  private buildAdvancedCourse() {
     for (let index = 0; index < RING_COUNT; index += 1) {
       const group = new THREE.Group()
       const red = new THREE.MeshStandardMaterial({
@@ -673,42 +860,46 @@ export class FlightScene {
         index,
         resolved: false,
         hit: false,
+        mistake: 'none',
         resolvedAt: 0,
       })
     }
+    if (this.mapId === 'skyline') this.buildCityBuildings()
+  }
 
-    const coinCount = 88
-    const geometry = new THREE.CylinderGeometry(2.05, 2.05, 0.52, 18)
-    geometry.rotateX(Math.PI / 2)
-    const material = new THREE.MeshStandardMaterial({
-      color: 0xffc94a,
-      emissive: 0xb86b08,
-      emissiveIntensity: 0.55,
-      metalness: 0.78,
-      roughness: 0.24,
-    })
-    this.coinMesh = new THREE.InstancedMesh(geometry, material, coinCount)
-    this.coinMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
-    this.coinMesh.castShadow = true
-    this.coinMesh.frustumCulled = false
-    this.scene.add(this.coinMesh)
-
-    for (let index = 0; index < coinCount; index += 1) {
-      const courseIndex = index / 3
-      const x = courseX(this.mapId, courseIndex) + Math.sin(index * 1.71) * 25
-      const z = -65 - index * 29.5
-      const y = Math.max(
-        terrainHeight(this.mapId, x, z) + 18,
-        courseY(this.mapId, courseIndex) + Math.sin(index * 0.88) * 11,
-      )
-      this.coins.push({
-        position: new THREE.Vector3(x, y, z),
-        collected: false,
-        collectedAt: 0,
-        phase: index * 0.73,
+  private buildCityBuildings() {
+    if (this.sceneryAssets.city.length === 0) return
+    const random = seededRandom(24082012)
+    const count = this.lowSpec ? 26 : 42
+    for (let index = 0; index < count; index += 1) {
+      const z = 70 - index * 47
+      const routeIndex = Math.max(0, Math.round((-z - 100) / RING_SPACING))
+      const side = index % 2 === 0 ? -1 : 1
+      const x = courseX(this.mapId, routeIndex) + side * (92 + random() * 70)
+      const prototype = this.sceneryAssets.city[index % this.sceneryAssets.city.length]
+      const building = cloneSceneryObject(prototype)
+      const size = new THREE.Box3().setFromObject(building).getSize(new THREE.Vector3())
+      const targetHeight = 52 + random() * 82
+      const scale = targetHeight / Math.max(1, size.y)
+      building.scale.setScalar(scale)
+      building.rotation.y = (random() - 0.5) * 0.55
+      building.position.set(x, terrainHeight(this.mapId, x, z), z)
+      building.traverse((child) => {
+        if (!(child instanceof THREE.Mesh)) return
+        child.castShadow = !this.lowSpec
+        child.receiveShadow = true
       })
+      building.updateMatrixWorld(true)
+      const box = new THREE.Box3().setFromObject(building)
+      this.buildingColliders.push({
+        minX: box.min.x,
+        maxX: box.max.x,
+        minZ: box.min.z,
+        maxZ: box.max.z,
+        height: box.max.y,
+      })
+      this.obstacleGroup.add(building)
     }
-    this.updateCoins(0)
   }
 
   private buildTrainingCourse() {
@@ -784,6 +975,37 @@ export class FlightScene {
   private buildRunway(centerZ: number, length: number, final: boolean) {
     const group = new THREE.Group()
     group.position.z = centerZ
+    if (this.sceneryAssets.runway) {
+      const asphalt = new THREE.MeshStandardMaterial({ color: 0x3f4b4d, roughness: 0.94, metalness: 0.02 })
+      const runwayBase = new THREE.Mesh(new THREE.BoxGeometry(76, 0.35, length), asphalt)
+      runwayBase.position.y = 0.16
+      runwayBase.receiveShadow = true
+      group.add(runwayBase)
+      const runway = cloneSceneryObject(this.sceneryAssets.runway)
+      const size = new THREE.Box3().setFromObject(runway).getSize(new THREE.Vector3())
+      runway.scale.set(76 / Math.max(1, size.x), 1, length / Math.max(1, size.z))
+      runway.position.y = 0.36
+      runway.traverse((child) => {
+        if (!(child instanceof THREE.Mesh)) return
+        child.castShadow = false
+        child.receiveShadow = true
+      })
+      group.add(runway)
+      const lightGeometry = new THREE.SphereGeometry(0.42, this.lowSpec ? 5 : 7, this.lowSpec ? 4 : 5)
+      const lightMaterial = new THREE.MeshBasicMaterial({ color: final ? 0x7ff0c1 : 0xffd166 })
+      const lights = new THREE.InstancedMesh(lightGeometry, lightMaterial, 36)
+      const dummy = new THREE.Object3D()
+      let lightIndex = 0
+      for (let index = 0; index < 18; index += 1) {
+        for (const side of [-1, 1]) {
+          dummy.position.set(side * 39.5, 0.75, -length / 2 + index * (length / 17))
+          dummy.updateMatrix()
+          lights.setMatrixAt(lightIndex++, dummy.matrix)
+        }
+      }
+      group.add(lights)
+      return group
+    }
     const asphalt = new THREE.MeshStandardMaterial({ color: 0x3f4b4d, roughness: 0.92, metalness: 0.02 })
     const paint = new THREE.MeshStandardMaterial({ color: 0xf4edd2, roughness: 0.8, emissive: 0x38352a, emissiveIntensity: 0.1 })
     const runway = new THREE.Mesh(new THREE.BoxGeometry(54, 0.45, length), asphalt)
@@ -833,52 +1055,98 @@ export class FlightScene {
     const roof = new THREE.MeshStandardMaterial({ color: 0x63777a, roughness: 0.62, metalness: 0.22 })
     const dark = new THREE.MeshStandardMaterial({ color: 0x36484c, roughness: 0.66, metalness: 0.2 })
 
-    for (const [x, z, width, depth, height] of [
-      [88, 45, 44, 34, 15],
-      [145, 5, 30, 26, 11],
-      [-120, 95, 26, 22, 9],
-    ] as const) {
-      const hangar = new THREE.Group()
-      const body = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), wall)
-      body.position.y = height / 2
-      body.castShadow = true
-      body.receiveShadow = true
-      hangar.add(body)
-      const hangarRoof = new THREE.Mesh(new THREE.CylinderGeometry(width * 0.56, width * 0.56, depth, 12, 1, false, 0, Math.PI), roof)
-      hangarRoof.rotation.x = Math.PI / 2
-      hangarRoof.rotation.z = Math.PI / 2
-      hangarRoof.position.y = height
-      hangarRoof.scale.y = 0.55
-      hangarRoof.castShadow = true
-      hangar.add(hangarRoof)
-      const door = new THREE.Mesh(new THREE.BoxGeometry(width * 0.62, height * 0.72, 0.4), dark)
-      door.position.set(0, height * 0.36, depth / 2 + 0.25)
-      hangar.add(door)
-      hangar.position.set(x, 0, z + offsetZ)
-      this.trainingGroup.add(hangar)
+    const hangarPrototype = this.sceneryAssets.airport['04.Hangar']
+    if (hangarPrototype) {
+      for (const [x, z, scale] of [[88, 45, 1.25], [145, 5, 0.9], [-120, 95, 0.78]] as const) {
+        const hangar = cloneSceneryObject(hangarPrototype)
+        hangar.scale.setScalar(scale)
+        hangar.position.set(x, 0, z + offsetZ)
+        hangar.traverse((child) => {
+          if (!(child instanceof THREE.Mesh)) return
+          child.castShadow = !this.lowSpec
+          child.receiveShadow = true
+        })
+        this.trainingGroup.add(hangar)
+      }
+    } else {
+      for (const [x, z, width, depth, height] of [
+        [88, 45, 44, 34, 15],
+        [145, 5, 30, 26, 11],
+        [-120, 95, 26, 22, 9],
+      ] as const) {
+        const hangar = new THREE.Group()
+        const body = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), wall)
+        body.position.y = height / 2
+        body.castShadow = true
+        body.receiveShadow = true
+        hangar.add(body)
+        const hangarRoof = new THREE.Mesh(new THREE.CylinderGeometry(width * 0.56, width * 0.56, depth, 12, 1, false, 0, Math.PI), roof)
+        hangarRoof.rotation.x = Math.PI / 2
+        hangarRoof.rotation.z = Math.PI / 2
+        hangarRoof.position.y = height
+        hangarRoof.scale.y = 0.55
+        hangarRoof.castShadow = true
+        hangar.add(hangarRoof)
+        const door = new THREE.Mesh(new THREE.BoxGeometry(width * 0.62, height * 0.72, 0.4), dark)
+        door.position.set(0, height * 0.36, depth / 2 + 0.25)
+        hangar.add(door)
+        hangar.position.set(x, 0, z + offsetZ)
+        this.trainingGroup.add(hangar)
+      }
     }
 
-    const tower = new THREE.Group()
-    const towerBody = new THREE.Mesh(new THREE.BoxGeometry(9, 28, 9), wall)
-    towerBody.position.y = 14
-    towerBody.castShadow = true
-    tower.add(towerBody)
-    const cab = new THREE.Mesh(new THREE.BoxGeometry(15, 7, 15), dark)
-    cab.position.y = 30
-    cab.castShadow = true
-    tower.add(cab)
-    const cabGlass = new THREE.Mesh(
-      new THREE.BoxGeometry(15.4, 3.2, 15.4),
-      new THREE.MeshStandardMaterial({ color: 0x8ed7df, roughness: 0.12, metalness: 0.35, transparent: true, opacity: 0.72 }),
-    )
-    cabGlass.position.y = 31
-    tower.add(cabGlass)
-    const towerRoof = new THREE.Mesh(new THREE.ConeGeometry(12, 5, 4), roof)
-    towerRoof.rotation.y = Math.PI / 4
-    towerRoof.position.y = 36
-    tower.add(towerRoof)
-    tower.position.set(-92, 0, -55 + offsetZ)
-    this.trainingGroup.add(tower)
+    const towerPrototype = this.sceneryAssets.airport['02.ControlTower']
+    if (towerPrototype) {
+      const tower = cloneSceneryObject(towerPrototype)
+      tower.scale.setScalar(0.48)
+      tower.position.set(-92, 0, -55 + offsetZ)
+      tower.traverse((child) => {
+        if (!(child instanceof THREE.Mesh)) return
+        child.castShadow = !this.lowSpec
+        child.receiveShadow = true
+      })
+      this.trainingGroup.add(tower)
+    } else {
+      const tower = new THREE.Group()
+      const towerBody = new THREE.Mesh(new THREE.BoxGeometry(9, 28, 9), wall)
+      towerBody.position.y = 14
+      towerBody.castShadow = true
+      tower.add(towerBody)
+      const cab = new THREE.Mesh(new THREE.BoxGeometry(15, 7, 15), dark)
+      cab.position.y = 30
+      cab.castShadow = true
+      tower.add(cab)
+      const cabGlass = new THREE.Mesh(
+        new THREE.BoxGeometry(15.4, 3.2, 15.4),
+        new THREE.MeshStandardMaterial({ color: 0x8ed7df, roughness: 0.12, metalness: 0.35, transparent: true, opacity: 0.72 }),
+      )
+      cabGlass.position.y = 31
+      tower.add(cabGlass)
+      const towerRoof = new THREE.Mesh(new THREE.ConeGeometry(12, 5, 4), roof)
+      towerRoof.rotation.y = Math.PI / 4
+      towerRoof.position.y = 36
+      tower.add(towerRoof)
+      tower.position.set(-92, 0, -55 + offsetZ)
+      this.trainingGroup.add(tower)
+    }
+
+    for (const [name, x, z, scale] of [
+      ['house', -185, -170, 0.42],
+      ['barn', 185, -230, 0.32],
+      ['house', 205, 90, 0.36],
+    ] as const) {
+      const prototype = this.sceneryAssets.lowpoly[name]
+      if (!prototype) continue
+      const building = cloneSceneryObject(prototype)
+      building.scale.setScalar(scale)
+      building.position.set(x, 0, z + offsetZ)
+      building.traverse((child) => {
+        if (!(child instanceof THREE.Mesh)) return
+        child.castShadow = !this.lowSpec
+        child.receiveShadow = true
+      })
+      this.trainingGroup.add(building)
+    }
 
     const windsockPole = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.35, 13, 7), dark)
     windsockPole.position.set(54, 6.5, -115 + offsetZ)
@@ -1033,38 +1301,40 @@ export class FlightScene {
     }
 
     if (this.mapId === 'skyline') {
-      const count = 38
-      const buildings = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(1, 1, 1),
-        new THREE.MeshStandardMaterial({ roughness: 0.62, metalness: 0.18 }),
-        count,
-      )
-      const palette = [0x718b96, 0x536d7a, 0x8fa3a4, 0xaab3a4, 0x607b86, 0x91a0a0]
-      let placed = 0
-      let attempts = 0
-      while (placed < count && attempts < count * 8) {
-        attempts += 1
-        const x = (random() - 0.5) * TILE_SIZE
-        const z = (random() - 0.5) * TILE_SIZE
-        const worldX = x + worldOffsetX
-        const worldZ = z + worldOffsetZ
-        if (nearCourse(worldX, worldZ, 42)) continue
-        const ground = terrainHeight(this.mapId, worldX, worldZ)
-        const width = 13 + random() * 21
-        const depth = 13 + random() * 22
-        const height = 24 + Math.pow(random(), 0.65) * 105
-        dummy.position.set(x, ground + height / 2, z)
-        dummy.scale.set(width, height, depth)
-        dummy.rotation.set(0, 0, 0)
-        dummy.updateMatrix()
-        buildings.setMatrixAt(placed, dummy.matrix)
-        buildings.setColorAt(placed, new THREE.Color(palette[Math.floor(random() * palette.length)]))
-        placed += 1
+      if (this.sceneryAssets.city.length === 0) {
+        const count = 38
+        const buildings = new THREE.InstancedMesh(
+          new THREE.BoxGeometry(1, 1, 1),
+          new THREE.MeshStandardMaterial({ roughness: 0.62, metalness: 0.18 }),
+          count,
+        )
+        const palette = [0x718b96, 0x536d7a, 0x8fa3a4, 0xaab3a4, 0x607b86, 0x91a0a0]
+        let placed = 0
+        let attempts = 0
+        while (placed < count && attempts < count * 8) {
+          attempts += 1
+          const x = (random() - 0.5) * TILE_SIZE
+          const z = (random() - 0.5) * TILE_SIZE
+          const worldX = x + worldOffsetX
+          const worldZ = z + worldOffsetZ
+          if (nearCourse(worldX, worldZ, 42)) continue
+          const ground = terrainHeight(this.mapId, worldX, worldZ)
+          const width = 13 + random() * 21
+          const depth = 13 + random() * 22
+          const height = 24 + Math.pow(random(), 0.65) * 105
+          dummy.position.set(x, ground + height / 2, z)
+          dummy.scale.set(width, height, depth)
+          dummy.rotation.set(0, 0, 0)
+          dummy.updateMatrix()
+          buildings.setMatrixAt(placed, dummy.matrix)
+          buildings.setColorAt(placed, new THREE.Color(palette[Math.floor(random() * palette.length)]))
+          placed += 1
+        }
+        buildings.count = placed
+        buildings.castShadow = true
+        buildings.receiveShadow = true
+        group.add(buildings)
       }
-      buildings.count = placed
-      buildings.castShadow = true
-      buildings.receiveShadow = true
-      group.add(buildings)
 
       const roads = new THREE.InstancedMesh(
         new THREE.BoxGeometry(1, 1, 1),
@@ -1178,6 +1448,30 @@ export class FlightScene {
       }
       group.add(mountains)
     }
+
+    if ((this.mapId === 'fields' || this.mapId === 'bay') && this.sceneryAssets.lowpoly.house) {
+      const count = this.lowSpec ? 2 : 4
+      for (let index = 0; index < count; index += 1) {
+        const x = (random() - 0.5) * TILE_SIZE
+        const z = (random() - 0.5) * TILE_SIZE
+        const worldX = x + worldOffsetX
+        const worldZ = z + worldOffsetZ
+        const ground = terrainHeight(this.mapId, worldX, worldZ)
+        if (ground < 3 || nearCourse(worldX, worldZ, 55)) continue
+        const prototype = index % 2 === 0 ? this.sceneryAssets.lowpoly.house : this.sceneryAssets.lowpoly.barn
+        if (!prototype) continue
+        const building = cloneSceneryObject(prototype)
+        building.scale.setScalar(0.22 + random() * 0.16)
+        building.rotation.y = random() * Math.PI * 2
+        building.position.set(x, ground, z)
+        building.traverse((child) => {
+          if (!(child instanceof THREE.Mesh)) return
+          child.castShadow = !this.lowSpec
+          child.receiveShadow = true
+        })
+        group.add(building)
+      }
+    }
   }
 
   private addClouds(group: THREE.Group, tileX: number, tileZ: number, random: () => number) {
@@ -1285,7 +1579,6 @@ export class FlightScene {
 
     this.updateCamera(dt)
     this.updateRings()
-    this.updateCoins(this.worldTime)
     this.updateTrainingObjects(this.worldTime)
     this.updateBursts(dt)
     this.updateTiles()
@@ -1303,7 +1596,8 @@ export class FlightScene {
     this.audio.update(this.speed, this.running && !this.paused)
 
     this.renderer.render(this.scene, this.camera)
-    if (!this.readySent) {
+    const requiredScenery = this.getSceneryKey()
+    if (!this.readySent && (requiredScenery === 'none' || this.sceneryKey === requiredScenery)) {
       this.readySent = true
       this.callbacks.onReady()
     }
@@ -1330,8 +1624,12 @@ export class FlightScene {
     this.elapsed += realDt
     if (this.mode === 'training') {
       this.updateTrainingFlight(dt, realDt)
-      return
+    } else {
+      this.updateAdvancedFlight(dt, realDt)
     }
+  }
+
+  private updateAdvancedFlight(dt: number, realDt: number) {
     const input = this.readInput()
     this.roll = damp(this.roll, input.roll * 0.82, 4.8, dt)
     this.pitch = damp(this.pitch, input.pitch * 0.43, 4.2, dt)
@@ -1361,21 +1659,13 @@ export class FlightScene {
     }
 
     this.applyPlaneTransform()
+    this.handlePauseGesture()
+    if (this.finished) return
+    this.checkBuildingCollision()
+    if (this.finished) return
     this.checkRings(previousZ)
-    this.checkCoins()
-
-    if (this.controlsRef.current.pause && !this.pauseLatch) {
-      this.pauseLatch = true
-      this.callbacks.onPauseRequest()
-    } else if (!this.controlsRef.current.pause) {
-      this.pauseLatch = false
-    }
-
-    if (this.mode === 'coins' && this.elapsed >= 60) {
-      this.finish()
-    } else if (this.mode === 'time' && this.ringsPassed === RING_COUNT && this.position.z < -100 - (RING_COUNT - 1) * RING_SPACING - 8) {
-      this.finish()
-    }
+    if (this.finished) return
+    if (this.advancedRoundResolved >= RINGS_PER_ROUND) this.completeAdvancedRound()
   }
 
   private updateTrainingFlight(dt: number, realDt: number) {
@@ -1397,7 +1687,7 @@ export class FlightScene {
           this.position.y = 4.5
           this.pitch = 0.2
           this.setWarning('AIRBORNE · HOLD ARMS UP', 2.2)
-          this.emit('AIRBORNE', 'Wave 1 · collect the star line', 'good')
+          this.emit('AIRBORNE', 'Round 1 · collect the star line', 'good')
           this.audio.chime('ring')
         } else {
           this.setWarning('ROTATE · RAISE YOUR HANDS', 0.25)
@@ -1438,9 +1728,7 @@ export class FlightScene {
       const waveEnd = -430 - (this.trainingWave - 1) * 720 - STARS_PER_WAVE * 43 - 70
       if (this.position.z < waveEnd) {
         if (this.trainingWave < TRAINING_WAVES) {
-          this.trainingWave += 1
-          this.emit(`WAVE ${this.trainingWave}`, 'Same route · new star line', 'good')
-          this.audio.chime('ring')
+          this.completeTrainingRound()
         } else {
           this.trainingPhase = 'landing'
           this.speed = 38
@@ -1487,6 +1775,62 @@ export class FlightScene {
       this.callbacks.onPauseRequest()
     } else if (!this.controlsRef.current.pause) {
       this.pauseLatch = false
+    }
+  }
+
+  private completeTrainingRound() {
+    if (this.roundWaiting || this.finished) return
+    this.roundWaiting = true
+    this.running = false
+    this.paused = true
+    this.keys.clear()
+    this.virtualRoll = 0
+    this.virtualPitch = 0
+    this.emit(`ROUND ${this.trainingWave} CLEAR`, 'Review your line, then continue when ready.', 'good')
+    this.audio.chime('ring')
+    this.callbacks.onRoundComplete(this.getStats())
+  }
+
+  private completeAdvancedRound() {
+    if (this.roundWaiting || this.finished) return
+    if (this.trainingWave >= TRAINING_WAVES) {
+      this.finishAdvanced(true, 'All rings cleared')
+      return
+    }
+    this.roundWaiting = true
+    this.running = false
+    this.paused = true
+    this.keys.clear()
+    this.virtualRoll = 0
+    this.virtualPitch = 0
+    this.emit(`ROUND ${this.trainingWave} CLEAR`, 'Next city block ready when you are.', 'good')
+    this.audio.chime('ring')
+    this.callbacks.onRoundComplete(this.getStats())
+  }
+
+  nextRound() {
+    if (!this.roundWaiting || this.finished) return
+    this.trainingWave += 1
+    this.advancedRoundResolved = 0
+    this.roundWaiting = false
+    this.paused = false
+    this.running = true
+    this.previousTime = performance.now()
+    this.emit(`ROUND ${this.trainingWave}`, this.mode === 'training' ? 'Follow the next star line.' : 'Thread the next five rings.', 'neutral')
+    this.callbacks.onStats(this.getStats())
+  }
+
+  private checkBuildingCollision() {
+    if (this.mapId !== 'skyline') return
+    for (const building of this.buildingColliders) {
+      if (this.position.y > building.height + 3) continue
+      if (
+        this.position.x > building.minX - 3 && this.position.x < building.maxX + 3 &&
+        this.position.z > building.minZ - 3 && this.position.z < building.maxZ + 3
+      ) {
+        this.finishAdvanced(false, 'City building strike')
+        return
+      }
     }
   }
 
@@ -1537,8 +1881,8 @@ export class FlightScene {
       this.setWarning(`MISSED STAR ${this.trainingMissedStars}/3`, 1.2)
       this.emit('STAR MISSED', `${this.trainingMissedStars}/3 misses`, 'bad')
       this.audio.chime('miss')
-      if (this.trainingMissedStars + this.trainingHits >= 3) {
-        this.finishTraining(false, 'Three strikes · missed stars and balloon hits')
+      if (this.trainingMissedStars >= MAX_STRIKES) {
+        this.finishTraining(false, 'Three stars missed')
         return
       }
     }
@@ -1557,11 +1901,11 @@ export class FlightScene {
         this.trainingHits += 1
         this.trainingHitCooldown = 1.1
         this.combo = 0
-        this.setWarning(`BALLOON HIT · ${this.trainingHits}/3 STRIKES`, 1.4)
-        this.emit('BALLOON HIT', `${this.trainingHits}/3 strikes · fly above them`, 'bad')
+        this.setWarning(`BALLOON HIT · ${this.trainingHits}/3`, 1.4)
+        this.emit('BALLOON HIT', `${this.trainingHits}/3 hits · fly above them`, 'bad')
         this.audio.chime('miss')
         this.spawnBurst(balloon.position, 0xff775f)
-        if (this.trainingHits + this.trainingMissedStars >= 3) this.finishTraining(false, 'Three strikes · missed stars and balloon hits')
+        if (this.trainingHits >= MAX_STRIKES) this.finishTraining(false, 'Three balloon hits')
         break
       }
     }
@@ -1592,6 +1936,7 @@ export class FlightScene {
       starsTotal: this.trainingStars.length,
       hits: this.trainingHits,
       missedStars: this.trainingMissedStars,
+      missedRings: 0,
       reason,
     })
   }
@@ -1627,35 +1972,35 @@ export class FlightScene {
       if (ring.resolved || previousZ <= ring.group.position.z || this.position.z > ring.group.position.z) continue
       ring.resolved = true
       ring.resolvedAt = this.worldTime
+      this.advancedRoundResolved += 1
       const distance = Math.hypot(this.position.x - ring.group.position.x, this.position.y - ring.group.position.y)
-      ring.hit = distance < 15.6
+      ring.hit = distance < 14.5
+      ring.mistake = ring.hit ? 'none' : distance < 19.5 ? 'hit' : 'miss'
       if (ring.hit) {
         this.ringsPassed += 1
         this.combo += 1
-        if (this.mode !== 'free') this.score += 250 + Math.min(250, this.combo * 25)
-        this.emit('RING CLEARED', this.mode === 'free' ? 'Clean line.' : `+${250 + Math.min(250, this.combo * 25)} · ${this.combo}× chain`, 'good')
+        this.score += 250 + Math.min(250, this.combo * 25)
+        this.emit('RING CLEARED', `+${250 + Math.min(250, this.combo * 25)} · ${this.combo}× chain`, 'good')
         this.audio.chime('ring')
         this.spawnBurst(ring.group.position, 0x7ff0c1)
-      } else {
+      } else if (ring.mistake === 'hit') {
+        this.advancedHitRings += 1
         this.combo = 0
-        this.emit('RING MISSED', 'Settle your wings and try the next line.', 'bad')
+        this.setWarning(`RING EDGE HIT · ${this.advancedHitRings + this.advancedMissedRings}/3`, 1.4)
+        this.emit('RING EDGE HIT', 'Center the aircraft inside the ring.', 'bad')
+        this.audio.chime('miss')
+      } else {
+        this.advancedMissedRings += 1
+        this.combo = 0
+        this.setWarning(`RING MISSED · ${this.advancedHitRings + this.advancedMissedRings}/3`, 1.4)
+        this.emit('RING MISSED', 'Line up earlier and keep your wings level.', 'bad')
         this.audio.chime('miss')
       }
+      if (this.advancedHitRings + this.advancedMissedRings >= MAX_STRIKES) {
+        this.finishAdvanced(false, 'Three circle strikes · ring hits and misses')
+        return
+      }
     }
-  }
-
-  private checkCoins() {
-    this.coins.forEach((coin) => {
-      if (coin.collected || coin.position.distanceToSquared(this.position) > 34) return
-      coin.collected = true
-      coin.collectedAt = this.worldTime
-      this.coinsCollected += 1
-      this.combo += 1
-      if (this.mode !== 'free') this.score += 50
-      this.emit('COIN COLLECTED', this.mode === 'free' ? 'Nice grab.' : '+50', 'coin')
-      this.audio.chime('coin')
-      this.spawnBurst(coin.position, 0xffcf55)
-    })
   }
 
   private updateRings() {
@@ -1671,49 +2016,15 @@ export class FlightScene {
         const scale = 1 + Math.sin(Math.min(1, age) * Math.PI) * 0.13
         ring.group.scale.setScalar(scale)
         ring.materials.forEach((material) => {
-          material.color.set(ring.hit ? 0x72e6ad : 0x7f6260)
-          material.emissive.set(ring.hit ? 0x1b6f49 : 0x2b1515)
+          material.color.set(ring.hit ? 0x72e6ad : ring.mistake === 'hit' ? 0xffa15c : 0x7f6260)
+          material.emissive.set(ring.hit ? 0x1b6f49 : ring.mistake === 'hit' ? 0x6b2f08 : 0x2b1515)
           material.opacity = Math.max(0.08, 0.82 - age * 0.45)
         })
-        if (this.mode === 'free' && age > 1.1) {
-          ring.index += RING_COUNT
-          ring.group.position.copy(this.coursePoint(ring.index))
-          ring.group.scale.setScalar(1)
-          ring.resolved = false
-          ring.hit = false
-          ring.materials[0].color.set(0xf15a38)
-          ring.materials[0].emissive.set(0x6b1708)
-          ring.materials[0].opacity = 1
-          ring.materials[1].color.set(0xfff0d2)
-          ring.materials[1].emissive.set(0x6b5a35)
-          ring.materials[1].opacity = 1
-        }
       } else {
         ring.group.scale.setScalar(1)
         ring.materials.forEach((material) => { material.opacity = 1 })
       }
     })
-  }
-
-  private updateCoins(time: number) {
-    if (!this.coinMesh) return
-    this.coins.forEach((coin, index) => {
-      if (this.mode === 'free' && coin.collected && time - coin.collectedAt > 1.4) {
-        coin.position.z -= 2600
-        coin.position.x = courseX(this.mapId, (-coin.position.z - 65) / 29.5 / 3) + Math.sin(index * 1.71) * 25
-        coin.position.y = Math.max(
-          terrainHeight(this.mapId, coin.position.x, coin.position.z) + 18,
-          courseY(this.mapId, (-coin.position.z - 65) / 29.5 / 3) + Math.sin(index * 0.88) * 11,
-        )
-        coin.collected = false
-      }
-      this.coinDummy.position.copy(coin.position)
-      this.coinDummy.rotation.set(0, time * 2.3 + coin.phase, 0)
-      this.coinDummy.scale.setScalar(coin.collected ? 0 : 1)
-      this.coinDummy.updateMatrix()
-      this.coinMesh!.setMatrixAt(index, this.coinDummy.matrix)
-    })
-    this.coinMesh.instanceMatrix.needsUpdate = true
   }
 
   private spawnBurst(position: THREE.Vector3, color: number) {
@@ -1756,20 +2067,16 @@ export class FlightScene {
   }
 
   private getStats(): GameStats {
-    const progress = this.mode === 'time'
-      ? clamp(this.ringsPassed / RING_COUNT, 0, 1)
-      : this.mode === 'coins'
-        ? clamp(this.elapsed / 60, 0, 1)
-        : this.mode === 'training'
-          ? clamp((-this.position.z + 220) / 3370, 0, 1)
-          : clamp((-this.position.z) / 1800, 0, 1)
+    const progress = this.mode === 'training'
+      ? clamp((-this.position.z + 220) / 3370, 0, 1)
+      : clamp(this.ringsPassed / RING_COUNT, 0, 1)
     return {
       speed: Math.round(this.speed * 1.94384),
       altitude: Math.round(this.position.y * 3.28084),
-      score: this.mode === 'free' ? 0 : this.score,
-      coins: this.coinsCollected,
+      score: this.score,
+      coins: 0,
       elapsed: this.elapsed,
-      remaining: this.mode === 'coins' ? Math.max(0, 60 - this.elapsed) : null,
+      remaining: null,
       progress,
       rings: this.ringsPassed,
       ringsTotal: RING_COUNT,
@@ -1781,9 +2088,10 @@ export class FlightScene {
       wave: this.trainingWave,
       stars: this.trainingStarsCollected,
       starsTotal: this.trainingStars.length || TRAINING_WAVES * STARS_PER_WAVE,
-      hits: this.trainingHits,
+      hits: this.mode === 'training' ? this.trainingHits : this.advancedHitRings,
       missedStars: this.trainingMissedStars,
-      maxStrikes: 3,
+      missedRings: this.advancedMissedRings,
+      maxStrikes: MAX_STRIKES,
       throttle: this.throttle,
     }
   }
@@ -1792,40 +2100,41 @@ export class FlightScene {
     this.callbacks.onEvent({ id: ++this.eventId, text, detail, tone })
   }
 
-  private finish() {
+  private finishAdvanced(success: boolean, reason: string) {
     if (this.finished) return
     this.finished = true
     this.running = false
-    if (this.mode === 'time') {
-      const timeBonus = Math.max(0, Math.round((75 - this.elapsed) * 100))
-      this.score += timeBonus
-      this.emit('COURSE COMPLETE', `Time bonus +${timeBonus}`, 'good')
-    } else if (this.mode === 'coins') {
-      this.emit('TIME UP', 'Final coin count locked in.', 'good')
-    }
-    this.audio.chime('finish')
+    this.paused = false
+    this.roundWaiting = false
+    this.keys.clear()
+    this.virtualRoll = 0
+    this.virtualPitch = 0
+    this.trainingPhase = 'complete'
+    this.emit(success ? 'ADVANCED COMPLETE' : 'ADVANCED ENDED', reason, success ? 'good' : 'bad')
+    this.audio.chime(success ? 'finish' : 'miss')
     this.callbacks.onFinish({
-      mode: this.mode,
+      mode: 'advanced',
       map: this.mapId,
       elapsed: this.elapsed,
       score: this.score,
-      coins: this.coinsCollected,
+      coins: 0,
       rings: this.ringsPassed,
       ringsTotal: RING_COUNT,
       accuracy: this.ringsPassed / RING_COUNT,
-      outcome: this.mode === 'coins' ? 'timeup' : 'complete',
-      waves: 0,
+      outcome: success ? 'complete' : 'failed',
+      waves: this.trainingWave,
       stars: 0,
       starsTotal: 0,
-      hits: 0,
+      hits: this.advancedHitRings,
       missedStars: 0,
+      missedRings: this.advancedMissedRings,
+      reason,
     })
   }
 
   configure(mapId: MapId, mode: ModeId) {
-    const courseChanged = mapId !== this.mapId || mode !== this.mode
     this.mode = mode
-    if (courseChanged) this.setMap(mapId)
+    this.setMap(mapId)
     this.reset()
   }
 
@@ -1837,7 +2146,6 @@ export class FlightScene {
     this.pauseLatch = false
     this.elapsed = 0
     this.score = 0
-    this.coinsCollected = 0
     this.ringsPassed = 0
     this.combo = 0
     this.trainingPhase = 'takeoff'
@@ -1846,8 +2154,12 @@ export class FlightScene {
     this.trainingStarsCollected = 0
     this.trainingHits = 0
     this.trainingHitCooldown = 0
+    this.advancedMissedRings = 0
+    this.advancedHitRings = 0
+    this.advancedRoundResolved = 0
+    this.roundWaiting = false
     this.throttle = 0
-    this.speed = this.mode === 'training' ? 8 : 36
+    this.speed = this.mode === 'training' ? 8 : 42
     this.roll = 0
     this.pitch = 0
     this.warning = null
@@ -1859,25 +2171,13 @@ export class FlightScene {
       ring.group.scale.setScalar(1)
       ring.resolved = false
       ring.hit = false
+      ring.mistake = 'none'
       ring.materials[0].color.set(0xf15a38)
       ring.materials[0].emissive.set(0x6b1708)
       ring.materials[0].opacity = 1
       ring.materials[1].color.set(0xfff0d2)
       ring.materials[1].emissive.set(0x6b5a35)
       ring.materials[1].opacity = 1
-    })
-    this.coins.forEach((coin, index) => {
-      const courseIndex = index / 3
-      coin.position.set(
-        courseX(this.mapId, courseIndex) + Math.sin(index * 1.71) * 25,
-        Math.max(
-          terrainHeight(this.mapId, courseX(this.mapId, courseIndex) + Math.sin(index * 1.71) * 25, -65 - index * 29.5) + 18,
-          courseY(this.mapId, courseIndex) + Math.sin(index * 0.88) * 11,
-        ),
-        -65 - index * 29.5,
-      )
-      coin.collected = false
-      coin.collectedAt = 0
     })
     this.trainingStars.forEach((star) => { star.collected = false })
     const balloonColors = [0xf26b4f, 0xf4d35e, 0x5bc0be, 0xe78f5d, 0x8ecb7a]
@@ -1901,6 +2201,7 @@ export class FlightScene {
     this.running = true
     this.paused = false
     this.finished = false
+    this.roundWaiting = false
     this.menuFlight = false
     this.previousTime = performance.now()
   }
@@ -1963,7 +2264,9 @@ export class FlightScene {
     this.tiles.clear()
     this.ringsGroup.children.forEach((child) => disposeObject(child))
     this.trainingGroup.children.forEach((child) => disposeObject(child))
-    if (this.coinMesh) disposeObject(this.coinMesh)
+    this.obstacleGroup.children.forEach((child) => disposeObject(child))
+    disposeSceneryAssets(this.sceneryAssets)
+    this.sceneryAssets = emptySceneryAssets()
     if (this.water) disposeObject(this.water)
     if (this.sky) disposeObject(this.sky)
     this.skyTexture?.dispose()

@@ -85,49 +85,30 @@ export const MAPS: MapConfig[] = [
 
 export const MODES: ModeConfig[] = [
   {
-    id: 'time',
-    name: 'Time Trial',
-    eyebrow: 'Race the clock',
-    description: 'Clear every ring. Set your fastest line.',
-    duration: null,
-  },
-  {
-    id: 'coins',
-    name: 'Coin Rush',
-    eyebrow: '60 second sprint',
-    description: 'Collect as many coins as you can before time runs out.',
-    duration: 60,
-  },
-  {
-    id: 'free',
-    name: 'Free Roam',
-    eyebrow: 'Just you and the sky',
-    description: 'No timer. No score. Fly wherever the wind takes you.',
-    duration: null,
-  },
-  {
     id: 'training',
-    name: 'Training Fly',
-    eyebrow: 'Medium · 3 waves',
-    description: 'Take off, collect moving stars, avoid balloons, and land safely.',
+    name: 'Training',
+    eyebrow: 'Learn the sky · 3 rounds',
+    description: 'Take off, collect stars, avoid balloons, and land. Three missed stars or three balloon hits end the flight.',
     duration: null,
   },
   {
-    id: 'warfield',
-    name: 'War Field',
-    eyebrow: 'Hard · coming soon',
-    description: 'A combat flight course is being prepared.',
+    id: 'advanced',
+    name: 'Advanced',
+    eyebrow: 'Precision flying · 3 rounds',
+    description: 'Thread every ring and avoid the city buildings. Three ring hits or misses end the flight.',
     duration: null,
   },
 ]
 
-export const RING_COUNT = 14
+export const RING_COUNT = 15
 export const RING_SPACING = 105
+export const RINGS_PER_ROUND = 5
 export const TRAINING_WAVES = 3
 export const STARS_PER_WAVE = 12
 export const BALLOONS_PER_WAVE = 5
 export const TAKEOFF_SPEED = 34
 export const LANDING_RUNWAY_Z = -3500
+export const MAX_STRIKES = 3
 
 export function getMap(id: MapId): MapConfig {
   return MAPS.find((map) => map.id === id) ?? MAPS[2]
